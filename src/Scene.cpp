@@ -194,7 +194,7 @@ static Strewn Lies(zCMaterial* m) {
   auto has = [&](std::initializer_list<const char*> parts) { for (const char* p : parts) if (text && strstr(text, p)) return true; return false; };
   Strewn s;
   // houses, roofs and crowns look up as well
-  if (!has({ "ROOF", "DACH", "TREE", "BRANCH", "CITY", "MONASTERY", "TILE", "WOOD_", "HOLZ", "DIELEN", "FLOOR", "CUPBOARD", "BARK", "STAIRS", "INSIDE", "HARBOUR", "TEMPLE", "MAYA", "LEATHER", "FLUNDERWATER", "STONEPATH", "SEWERS", "PFLASTER", "COBBLE" })) {
+  if (!has({ "UNDERWATER", "ROOF", "DACH", "TREE", "BRANCH", "CITY", "MONASTERY", "TILE", "WOOD_", "HOLZ", "DIELEN", "FLOOR", "CUPBOARD", "BARK", "STAIRS", "INSIDE", "HARBOUR", "TEMPLE", "MAYA", "LEATHER", "STONEPATH", "SEWERS", "PFLASTER", "COBBLE" })) {
     if (has({ "KIES", "STREAM_GROUND" })) s.stones = 1;
     else if (has({ "PATH", "WEG", "DIRT", "PAIGRASS", "PATGRAS" })) s.stones = 0.55f;
     else if (has({ "GRASSSTONES", "VOLCANO", "ACKER" })) s.stones = 0.40f;
@@ -241,8 +241,10 @@ static bool IsRock(zCMaterial* m) {
   const zSTRING name = texture->GetObjectName();
   const char* text = name.ToChar();
   auto has = [&](std::initializer_list<const char*> parts) { for (const char* p : parts) if (text && strstr(text, p)) return true; return false; };
-  const bool rock = has({ "NATURE_STEIN", "SURFACE_MOUNTAIN", "SEQ_MOUNTAIN", "NATURESTONE", "NATURE_STONE", "FOREST_STONE", "FOREST_ROCK", "SURFACE_ROCK", "DARKWOOD_STEIN", "FELS", "CAVEWALL", "NATURE_WALL", "FOREST_STEIN", "KM_VOLCANO_0", "DRAGON_VOLCANO", "KM_SURFACE_TRANS" })
-    && !has({ "GROUND", "PATH", "TILE", "BRICK" });
+  const bool rock = has({ "NATURE_STEIN", "SURFACE_MOUNTAIN", "SEQ_MOUNTAIN", "NATURESTONE", "NATURE_STONE", "FOREST_STONE", "FOREST_ROCK", "SURFACE_ROCK", "DARKWOOD_STEIN", "FELS", "CAVEWALL", "NATURE_WALL", "FOREST_STEIN", "KM_VOLCANO_0", "DRAGON_VOLCANO", "KM_SURFACE_TRANS",
+    // Gothic I
+    "MOUNTAINCLOSE", "OMWAGREY", "OMWABROWN", "SMALLSONE" })
+    && !has({ "GROUND", "PATH", "TILE", "BRICK", "ODFL", "FARCLOSE" });
   return known[texture] = rock;
 }
 // The same for what people have built
@@ -262,7 +264,9 @@ static int WallOf(zCMaterial* m) {
   else if (has({ "STRENGTHENING", "FACHWERK" })) kind = SHAPE_BEAMS;
   else if (has({ "ROOF", "DACH" })) kind = SHAPE_ROOF;
   else if (has({ "STONEWALL", "MONASTERY_WALL", "CAMP_WALL", "CITY_WALL", "HARBOUR_WALL", "HAFEN_WALL", "CITY_STONE", "VINEYARD_WALL", "MAYA_WALL", "BASEMENT", "MAUER", "BRICK", "CASTLE_WALL", "TOWER_WALL", "RUIN" })) kind = SHAPE_STONE;
-  else if (has({ "WOODEN_WALL", "HOLZWAND", "FARM_WALL", "PLANKWALL" })) kind = SHAPE_PLANKS;
+  else if (has({ "WOODEN_WALL", "HOLZWAND", "FARM_WALL", "PLANKWALL", "RINGBRETTER", "BIGWOOD", "OLDWOOD" })) kind = SHAPE_PLANKS;
+  // Gothic I: the castle and its walls, the old temples
+  else if (has({ "ODWATOR", "ODWARING", "ODWAZIEGEL", "ODWASIFF", "NCODWAWAND", "ODWABROWNSTONE", "OTWASTONE", "ORKODWA" })) kind = SHAPE_STONE;
   return known[texture] = kind;
 }
 bool Scene_WaterNear(float x, float z) {
