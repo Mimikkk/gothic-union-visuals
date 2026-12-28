@@ -26,6 +26,9 @@ struct Entry {
   const wchar_t* name[2], * hint[2];
   // the clock of the game: neither value nor flag
   bool clock = false;
+  // the weather: nor this one
+  bool sky = false;
+  bool Own() const { return clock || sky; }
 };
 #define T(en, pl) { nullptr, nullptr, nullptr, { L##en, L##pl }, { L"", L"" } }
 #define P(key, member, en, pl, hen, hpl) { key, &Settings::member, nullptr, { L##en, L##pl }, { L##hen, L##hpl } }
@@ -34,8 +37,9 @@ static const Entry kEntries[] = {
   T("General", "Ogólne"),
   F("Enabled", on, "zVisuals", "zVisuals", "Everything on or off. F8 does the same until the game ends", "Włącza i wyłącza wszystko. F8 robi to samo, ale tylko do końca gry"),
   F("Shader", shader, "Shader effects", "Efekty shadera", "Off: only the light of the night is left", "Wyłączone: zostaje tylko światło nocy"),
-  T("Time of day", "Pora dnia"),
+  T("Time and weather", "Pora dnia i pogoda"),
   { "Hour", nullptr, nullptr, { L"Hour in the game", L"Godzina w grze" }, { L"Moves the clock of this game. Right button: back to the hour it was", L"Przestawia zegar tej gry. Prawy przycisk: poprzednia godzina" }, true },
+  { "Weather", nullptr, nullptr, { L"Weather", L"Pogoda" }, { L"Changes it at once, until the game ends. Saves keep the weather of the game", L"Zmienia od razu, do końca gry. Zapisy zachowują pogodę z gry" }, false, true },
   T("Picture", "Obraz"),
   P("Exposure", daylight, "Exposure", "Ekspozycja", "The eye gets used to dark and bright places", "Oko przyzwyczaja się do ciemnych i jasnych miejsc"),
   P("Colors", colors, "Colors", "Kolory", "Stronger pale colors, warm lights, cool shadows", "Mocniejsze blade kolory, ciepłe światła, chłodne cienie"),
@@ -289,7 +293,7 @@ static bool Test() { static const bool test = GetEnvironmentVariableA("ZVISUALS_
 
 // ---- the clock. While it is moved only the light follows. The people get their daily routine for the new hour when the window closes, because
 // that takes a moment
-static int g_minutesBefore = -1, g_minutesOpened = -1;
+static int g_minutesBefore = -1, g_minutesOpened = -1, g_weatherBefore = 0;
 static int Minutes() {
   oCWorldTimer* timer = ogame ? ogame->GetWorldTimer() : nullptr;
   int hour = 0, minute = 0;
@@ -315,16 +319,16 @@ static void ClockDone() {
 static void Set(int i, float value) {
   const Entry& e = kEntries[i];
   if (!e.key) return;
-  if (e.clock) return;
+  if (e.Own()) return;
   if (e.flag) { g_wanted.*e.flag = value > 0; return; }
   value = std::clamp(value, 0.0f, 2.0f);
   if (value > 0) g_last[i] = value;
   g_wanted.*e.value = value;
 }
-static bool IsOn(int i) { const Entry& e = kEntries[i]; return e.clock || (e.flag ? g_wanted.*e.flag : g_wanted.*e.value > 0); }
+static bool IsOn(int i) { const Entry& e = kEntries[i]; return e.Own() || (e.flag ? g_wanted.*e.flag : g_wanted.*e.value > 0); }
 // what a setting is at first. The exposure makes the picture too bright for many
 static float Usual(int i) { return kEntries[i].value == &Settings::daylight ? 0.0f : 1.0f; }
-static void Switch(int i) { if (kEntries[i].key && !kEntries[i].clock) Set(i, IsOn(i) ? 0 : kEntries[i].flag ? 1 : g_last[i] > 0 ? g_last[i] : 1); }
+static void Switch(int i) { if (kEntries[i].sky) SetWeather((Weather() + 1) % 4); else if (kEntries[i].key && !kEntries[i].clock) Set(i, IsOn(i) ? 0 : kEntries[i].flag ? 1 : g_last[i] > 0 ? g_last[i] : 1); }
 
 // into the options of the game, which it writes when it ends, and into the file, for the case that it does not end by itself
 static void Save() {
@@ -334,7 +338,7 @@ static void Save() {
   path = path.substr(0, path.find_last_of("/\\") + 1) + "Gothic.ini";
   int changed = 0;
   for (const Entry& e : kEntries) {
-    if (!e.key || e.clock) continue;
+    if (!e.key || e.Own()) continue;
     if (e.flag ? g_wanted.*e.flag == g_before.*e.flag : fabsf(g_wanted.*e.value - g_before.*e.value) < 0.004f) continue;
     const int value = e.flag ? (g_wanted.*e.flag ? 1 : 0) : (int)lroundf(g_wanted.*e.value * 100);
     // ValleySky is read as percent
@@ -372,10 +376,10 @@ int Catcher::HandleEvent(int key) {
     case KEY_F7: if (GetTickCount64() - g_openedAt > 250) Close(true); break;
     case KEY_UPARROW: Choose(-1); break;
     case KEY_DOWNARROW: Choose(1); break;
-    case KEY_LEFTARROW: if (e.clock) SetMinutes((Minutes() - 1) / 15 * 15); else Set(g_chosen, e.value ? roundf(g_wanted.*e.value * 20 - 1) / 20 : 0); break;
-    case KEY_RIGHTARROW: if (e.clock) SetMinutes((Minutes() + 15) / 15 * 15); else Set(g_chosen, e.value ? roundf(g_wanted.*e.value * 20 + 1) / 20 : 1); break;
+    case KEY_LEFTARROW: if (e.clock) SetMinutes((Minutes() - 1) / 15 * 15); else if (e.sky) SetWeather(std::max(Weather() - 1, 0)); else Set(g_chosen, e.value ? roundf(g_wanted.*e.value * 20 - 1) / 20 : 0); break;
+    case KEY_RIGHTARROW: if (e.clock) SetMinutes((Minutes() + 15) / 15 * 15); else if (e.sky) SetWeather(std::min(Weather() + 1, 3)); else Set(g_chosen, e.value ? roundf(g_wanted.*e.value * 20 + 1) / 20 : 1); break;
     case KEY_RETURN: case KEY_SPACE: Switch(g_chosen); break;
-    case KEY_BACKSPACE: if (e.clock) SetMinutes(g_minutesBefore); else Set(g_chosen, Usual(g_chosen)); break;
+    case KEY_BACKSPACE: if (e.clock) SetMinutes(g_minutesBefore); else if (e.sky) SetWeather(0); else Set(g_chosen, Usual(g_chosen)); break;
     case MOUSE_WHEELUP: g_scroll -= 3; g_byKeys = false; break;
     case MOUSE_WHEELDOWN: g_scroll += 3; g_byKeys = false; break;
     case MOUSE_BUTTONRIGHT: g_right = true; break;
@@ -400,6 +404,7 @@ static void Open() {
   g_before = g_wanted;
   for (int i = 0; i < kCount; i++) if (kEntries[i].value && g_wanted.*kEntries[i].value > 0) g_last[i] = g_wanted.*kEntries[i].value;
   g_minutesBefore = g_minutesOpened = Minutes();
+  g_weatherBefore = Weather();
   g_openedAt = GetTickCount64();
   g_open = true;
 }
@@ -473,6 +478,17 @@ static void Draw() {
       Write(barX - 14 * s - Wide(text, 0), textY, text, 0, 0xFFF0E6D2);
       continue;
     }
+    if (e.sky) {
+      Write(X + pad + 24 * s, textY, e.name[Language()], 0, 0xFFF0E6D2);
+      if (over && g_right) SetWeather(0);
+      const wchar_t* const kinds[4] = { Say(L"Game", L"Z gry"), Say(L"Clear", L"Sucho"), Say(L"Rain", L"Deszcz"), Say(L"Storm", L"Burza") };
+      const float from = X + W * 0.36f, each = (barX - 14 * s - from) / 4;
+      for (int k = 0; k < 4; k++) {
+        if (Button(from + k * each, y + 2 * s, each - 4 * s, row - 4 * s, kinds[k])) SetWeather(k);
+        if (Weather() == k) Box(from + k * each, y + row - 5 * s, each - 4 * s, 3 * s, 0xFFF2D9A0);
+      }
+      continue;
+    }
     const bool on = IsOn(i);
     const float side = 15 * s, boxX = X + pad, boxY = mid - side / 2;
     Box(boxX, boxY, side, side, 0xFF8A7446);
@@ -505,7 +521,7 @@ static void Draw() {
   Write(X + pad, footY + 27 * s, Say(L"Right button: back to the default. Changes are kept when the panel closes", L"Prawy przycisk: wartość domyślna. Zapis przy zamknięciu panelu"), 0, 0xFF9C917E);
   const float by = footY + foot - 34 * s, bh = 26 * s, bw = (W - 2 * pad - 16 * s) / 3;
   if (Button(X + pad, by, bw, bh, Say(L"Defaults", L"Domyślne"))) for (int i = 0; i < kCount; i++) Set(i, Usual(i));
-  if (Button(X + pad + bw + 8 * s, by, bw, bh, Say(L"Undo changes", L"Cofnij zmiany"))) { g_wanted = g_before; SetMinutes(g_minutesBefore); }
+  if (Button(X + pad + bw + 8 * s, by, bw, bh, Say(L"Undo changes", L"Cofnij zmiany"))) { g_wanted = g_before; SetMinutes(g_minutesBefore); SetWeather(g_weatherBefore); }
   const bool leave = Button(X + pad + 2 * (bw + 8 * s), by, bw, bh, Say(L"Save and close", L"Zapisz i zamknij"));
 
   // the pointer
@@ -536,13 +552,21 @@ static bool TestHand() {
   if (frame == 341) Set(water, 0.6f);
   if (frame == 342) { SetMinutes(21 * 60 + 45); Log("TEST panel: clock %d, should be 1305", Minutes()); }
   if (frame == 343) { place("Hour"); const float was = g_wanted.daylight; for (int i = 0; i < kCount; i++) if (kEntries[i].value == &Settings::daylight) { Set(i, 1); Set(i, Usual(i)); } Log("TEST panel: exposure was %.2f, default %.2f, should be 0", was, g_wanted.daylight); }
-  if (frame == 400) { g_catcher->HandleEvent(KEY_ESCAPE); Log("TEST panel: %s, game %s", g_open ? "STILL OPEN" : "closed", ogame->IsOnPause() ? "STILL PAUSED" : "goes on"); }
+  // the third of the four buttons is rain, a right click gives the weather back to the game, and then a storm that has time to come
+  const float kinds = X + W * 0.36f, each = (X + W - 24 * s - kinds) / 4;
+  if (frame == 401) { place("Weather"); g_x = kinds + each * 2.5f; }
+  if (frame == 405) down = true;
+  if (frame == 410) { Log("TEST panel: weather %d, should be 2", Weather()); g_right = true; }
+  if (frame == 415) { Log("TEST panel: weather %d, should be 0", Weather()); g_x = kinds + each * 3.5f; }
+  if (frame == 420) down = true;
+  if (frame == 425) Log("TEST panel: weather %d, should be 3", Weather());
+  if (frame == 800) { g_catcher->HandleEvent(KEY_ESCAPE); Log("TEST panel: %s, game %s", g_open ? "STILL OPEN" : "closed", ogame->IsOnPause() ? "STILL PAUSED" : "goes on"); }
   return down;
 }
 static void Picture() {
   static int frame = 0;
   frame++;
-  for (int at : { 55, 155, 215, 341, 395 }) if (frame == at) { char path[64]; sprintf(path, "zVisuals-panel-%03d.bmp", at); Post_Save(path); }
+  for (int at : { 55, 155, 215, 341, 395, 790 }) if (frame == at) { char path[64]; sprintf(path, "zVisuals-panel-%03d.bmp", at); Post_Save(path); }
 }
 
 static zCView* g_view = nullptr;

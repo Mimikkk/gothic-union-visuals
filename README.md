@@ -11,7 +11,7 @@ Light, weather, water and plants for *Gothic I*, *Gothic II: Night of the Raven*
 - Stone, walls and ground with depth
 - Gothic I: the whole map can be seen, and the magic barrier stays in the sky
 
-**F7** opens the settings, with a slider for each effect and one for the hour of the day. **F8** switches everything off and on.
+**F7** opens the settings, with a slider for each effect and one for the hour of the day, and buttons for the weather. **F8** switches everything off and on.
 
 ![A bridge, without and with the plugin](docs/bridge.jpg)
 

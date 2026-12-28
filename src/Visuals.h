@@ -76,6 +76,9 @@ namespace ENGINE {
   // for each picture: our effects have to make room
   bool Memory_Out();
   // Panel.cpp: F7, all settings with sliders
+  // 0 = as the game wants it, 1 = clear, 2 = rain, 3 = storm. Until the game ends, never in a save
+  int Weather();
+  void SetWeather(int kind);
   void Panel_Frame();
   bool Panel_Open();
   // everything that we have in video memory goes

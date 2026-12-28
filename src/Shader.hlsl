@@ -179,17 +179,17 @@ float4 Mirror(float3 p, float3 way, float start, float low) {
   float found = 0;
   float2 t = 0, last = 0.5;
   for (int i = 0; i < 26; i++) {
-    if (found < 0.5) {
-      t = OnScreen(at);
-      if (at.z > 5 && all(t > 0) && all(t < 1)) {
-        z = Behind(t);
-        last = t;
-        float deep = at.z - z;
-        // the bottom of the sea is lower than the water, so it cannot be in the mirror. Neither can the second sea below the waves
-        if (deep > 0 && deep < step * 1.6 + 25 && ToWorld(Place(t, z) - p).y > low) found = 1;
-      }
-      if (found < 0.5) { step *= 1.24; at += way * step; }
+    t = OnScreen(at);
+    [branch] if (at.z > 5 && all(t > 0) && all(t < 1)) {
+      z = Behind(t);
+      last = t;
+      float deep = at.z - z;
+      // the bottom of the sea is lower than the water, so it cannot be in the mirror. Neither can the second sea below the waves
+      if (deep > 0 && deep < step * 1.6 + 25 && ToWorld(Place(t, z) - p).y > low) found = 1;
     }
+    [branch] if (found > 0.5) break;
+    step *= 1.24;
+    at += way * step;
   }
   if (found < 0.5) {
     float far_ = Behind(last);
@@ -368,12 +368,13 @@ float4 PS_Steady(float2 t : TEXCOORD0) : COLOR {
 // Edges: along an edge the picture is mixed with the neighbour on the side that differs more (after FXAA by Timothy Lottes)
 float Lum(float2 t) { return dot(tex2Dlod(Picture, float4(t, 0, 0)).rgb, kLight); }
 float4 PS_Edges(float2 t : TEXCOORD0) : COLOR {
+  // tex2Dlod everywhere: with tex2D the compiler cannot leave anything out, and looks for the ends of an edge where there is none
   float2 px = Pixel.xy;
-  float3 middle = tex2D(Picture, t).rgb;
+  float3 middle = tex2Dlod(Picture, float4(t, 0, 0)).rgb;
   float m = dot(middle, kLight);
   float n = Lum(t - float2(0, px.y)), s = Lum(t + float2(0, px.y)), w = Lum(t - float2(px.x, 0)), e = Lum(t + float2(px.x, 0));
   float hi = max(m, max(max(n, s), max(w, e))), lo = min(m, min(min(n, s), min(w, e))), range = hi - lo;
-  if (range < max(0.024, hi * 0.11)) return float4(middle, 1);
+  [branch] if (range < max(0.024, hi * 0.11)) return float4(middle, 1);
   float nw = Lum(t - px), se = Lum(t + px), ne = Lum(t + float2(px.x, -px.y)), sw = Lum(t + float2(-px.x, px.y));
   bool flat_ = abs(nw + sw - 2 * w) + 2 * abs(n + s - 2 * m) + abs(ne + se - 2 * e) >= abs(nw + ne - 2 * n) + 2 * abs(w + e - 2 * m) + abs(sw + se - 2 * s);
   float one = flat_ ? n : w, two = flat_ ? s : e, step = flat_ ? px.y : px.x;
@@ -396,7 +397,7 @@ float4 PS_Edges(float2 t : TEXCOORD0) : COLOR {
   float around = abs((2 * (n + s + w + e) + nw + ne + sw + se) / 12 - m) / range;
   around = smoothstep(0, 1, saturate(around));
   shift = max(shift, around * around * 0.65);
-  return float4(tex2D(Picture, t + (flat_ ? float2(0, step) : float2(step, 0)) * shift).rgb, 1);
+  return float4(tex2Dlod(Picture, float4(t + (flat_ ? float2(0, step) : float2(step, 0)) * shift, 0, 0)).rgb, 1);
 }
 
 // the sky alone, softened: only neighbours that are sky as well count
@@ -930,6 +931,13 @@ float Touching(float3 p, float3 n, float2 pixel) {
   }
   return 1 - dark * saturate(2 - p.z / 1200);
 }
+// one of twenty places around it
+float LitAt(float2 t, float z, float i, float turn, float soft) {
+  float s, c;
+  sincos(turn + i * 2.3999632, s, c);
+  float2 q = t + float2(c, s) * sqrt((i + 0.5) / 20) * soft;
+  return step(z - 0.00016, tex2Dlod(NearMap, float4(q, 0, 0)).r) * step(z + PeopleShift.z - 0.00022, tex2Dlod(PeopleMap, float4(q + PeopleShift.xy * float2(0.5, -0.5), 0, 0)).r);
+}
 // 1 = in the sun
 float Lit(float3 w, float3 n, float2 pixel) {
   float turn = Even(pixel) * 6.2831853;
@@ -949,13 +957,13 @@ float Lit(float3 w, float3 n, float2 pixel) {
       count += step(0.0002, d);
     }
     float soft = clamp(gap / count * 0.10, 0.00055, 0.0024);
-    for (int i = 0; i < 20; i++) {
-      float s, c;
-      sincos(turn + i * 2.3999632, s, c);
-      float2 q = t + float2(c, s) * sqrt((i + 0.5) / 20) * soft;
-      near += step(m.z - 0.00016, tex2Dlod(NearMap, float4(q, 0, 0)).r) * step(m.z + PeopleShift.z - 0.00022, tex2Dlod(PeopleMap, float4(q + PeopleShift.xy * float2(0.5, -0.5), 0, 0)).r);
+    // six places all over the circle. Where all of them agree, as they do nearly everywhere, the other fourteen would say the same
+    for (int i = 0; i < 6; i++) near += LitAt(t, m.z, i * 7 - (i > 2 ? 20 : 0), turn, soft);
+    [branch] if ((near > 0.5 && near < 5.5) || (count > 0.5 && count < 5.5)) {
+      for (int o = 6; o < 20; o++) near += LitAt(t, m.z, fmod(o * 7, 20), turn, soft);
+      near /= 20;
     }
-    near /= 20;
+    else near /= 6;
   }
   [branch] if (use < 1) {
     float4 b = float4(w + n * 9, 1);
@@ -1910,7 +1918,8 @@ float4 PS_Air(float2 t : TEXCOORD0) : COLOR {
   }
   // Beams of the sun: the look goes through the air in steps, and each step asks the shadow maps whether the sun gets there
   float3 beams = 0;
-  [branch] if (ShadowSet.x > 0 && ShadowSet.y > 0) {
+  // away from the sun there are none
+  [branch] if (ShadowSet.x > 0 && ShadowSet.y > 0 && dot(way, SunWay.xyz) > -0.15) {
     float3 eye = float3(World[0].w, World[1].w, World[2].w), w = ToWorld(way);
     float end = min(far_, 5200), seen = 0, full = 0, turn = Even(t / Pixel.xy);
     for (int k = 0; k < 24; k++) {
@@ -1985,8 +1994,10 @@ float4 PS_Ray(float2 t : TEXCOORD0) : COLOR {
 float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
   // hot air over fires bends the picture behind it
   float heat = tex2Dlod(Air, float4(t, 0, 0)).a * Inside.z;
-  float2 hot = float2(t.x * SunPlace.w * 34, t.y * 34 + Above.w * 2.6);
-  t += (float2(Noises(hot).x, Noises(hot + 31.7).x) - 0.5) * float2(1 / max(SunPlace.w, 0.1), 1) * 0.0045 * min(heat, 1);
+  [branch] if (heat > 0) {
+    float2 hot = float2(t.x * SunPlace.w * 34, t.y * 34 + Above.w * 2.6);
+    t += (float2(Noises(hot).x, Noises(hot + 31.7).x) - 0.5) * float2(1 / max(SunPlace.w, 0.1), 1) * 0.0045 * min(heat, 1);
+  }
   float3 c = tex2D(Picture, t).rgb;
   float4 soft = tex2D(Soft, t);
 
@@ -2076,10 +2087,11 @@ float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
   c = 1 - (1 - saturate(c)) * (1 - saturate(glow));
 
   // a talk: what is behind gets soft
-  if (Weather.z > 0) {
+  // (tex2Dlod: with tex2D in it the compiler works all of this out for every pixel, talk or not)
+  [branch] if (Weather.z > 0) {
     float z = Sky(Raw(t)) ? 100000 : Far(Raw(t)), much = saturate((z / Weather.z - 1.7) * 0.55);
-    if (much > 0) {
-      float3 sum = tex2D(Picture, t).rgb;
+    [branch] if (much > 0) {
+      float3 sum = tex2Dlod(Picture, float4(t, 0, 0)).rgb;
       float all = 1, turn = frac(Even(t / Pixel.xy) - Frame.x + 1) * 6.2831853;
       for (int i = 0; i < 20; i++) {
         float s, k;
@@ -2091,7 +2103,7 @@ float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
         all += w;
       }
       // only the difference: the colors have been worked on already
-      float3 plain = tex2D(Picture, t).rgb;
+      float3 plain = tex2Dlod(Picture, float4(t, 0, 0)).rgb;
       c = max(c * clamp((sum / all + 0.06) / (plain + 0.06), 0.4, 2.5), 0) * saturate(much * 3) + c * (1 - saturate(much * 3));
     }
   }

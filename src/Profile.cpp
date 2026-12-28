@@ -66,7 +66,14 @@ void Profile_Start(IDirect3DDevice9* device) {
   Clean(p);
   if (SUCCEEDED(device->CreateQuery(D3DQUERYTYPE_TIMESTAMPFREQ, &p.frequency))) p.frequency->Issue(D3DISSUE_END);
   Profile_Mark("start");
-  if (++g_count % 1500) return;
+  // ZVISUALS_WEATHER=1..3: that weather. 9 = one after the other, each measured by itself when it has settled
+  static const int wanted = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_WEATHER", v, sizeof(v)) > 0 ? atoi(v) : 0; }();
+  static ULONGLONG changed = 0;
+  if (wanted && !changed) { SetWeather(wanted == 9 ? 1 : wanted); changed = GetTickCount64(); }
+  static bool settled = false;
+  if (!settled) { if (GetTickCount64() - changed < 7000) return; settled = true; g_count = 0; g_sums.clear(); g_order.clear(); return; }
+  if (++g_count % 600) return;
+  Log("PROFILE ==== weather %d", Weather());
   double cpu = 0, gpu = 0;
   int most = 1;
   for (auto& s : g_sums) most = std::max(most, s.second.n);
@@ -78,6 +85,7 @@ void Profile_Start(IDirect3DDevice9* device) {
   Log("PROFILE %-14s cpu %6.3f ms  gpu %6.3f ms", "ALL", cpu, gpu);
   g_sums.clear();
   g_order.clear();
+  if (wanted == 9) { SetWeather(Weather() % 3 + 1); changed = GetTickCount64(); settled = false; }
 }
 
 } // namespace ENGINE
