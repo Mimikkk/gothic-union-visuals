@@ -82,6 +82,8 @@ static const Entry kEntries[] = {
   P("Relief", relief, "Relief", "Wypukłość tekstur", "Stones, planks and ground get depth", "Kamienie, deski i ziemia mają głębię"),
   P("SurfaceDetail", detail, "Surface detail", "Drobna faktura", "Fine grain of stone, wood and soil from close by", "Drobna faktura kamienia, drewna i ziemi z bliska"),
   P("Gloss", gloss, "Gloss", "Połysk", "Metal and wet stone shine a little", "Metal i mokry kamień lekko błyszczą"),
+  P("Skin", skin, "Skin and hair", "Skóra i włosy", "Light goes a little way into skin, and shines around the edges of people", "Światło wnika w skórę i obrysowuje postacie"),
+  P("Wounds", wounds, "Wounds", "Rany", "Blows leave wounds, fire burns and cold freezes", "Ciosy zostawiają rany, ogień przypala, a lód mrozi"),
   T("Air and fire", "Powietrze i ogień"),
   P("GlowingAir", glowAir, "Glowing air", "Świecące powietrze", "The air around fires and spells glows", "Powietrze wokół ognia i czarów świeci"),
   P("Sparks", sparks, "Sparks", "Iskry", "Sparks rise from fires and torches", "Iskry lecą z ognisk i pochodni"),

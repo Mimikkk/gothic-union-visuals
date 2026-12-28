@@ -9,6 +9,8 @@
 
 namespace ENGINE {
   class zCCamera;
+  class zCVob;
+  class oCNpc;
 
   // Gothic.ini, section [VISUALS]. 1 = as intended
   struct Settings {
@@ -19,7 +21,7 @@ namespace ENGINE {
     float shadows = 1, clarity = 1, sharpness = 1, colors = 1, glow = 1;
     // the last two need a depth map
     float edges = 1, corners = 1, sky = 1, rays = 1, air = 1, lamps = 1, bounce = 1;
-    float water = 1, wet = 1, mist = 1, talk = 1, wind = 1, clouds = 1, relief = 1, gloss = 1, sunShadows = 1, grass = 1, inside = 1, glowAir = 1, sparks = 1, dust = 1, fireflies = 1, haze = 1, fireShadows = 1, daylight = 1, beams = 1, steady = 1, detail = 1, litter = 1, rocks = 1;
+    float water = 1, wet = 1, mist = 1, talk = 1, wind = 1, clouds = 1, relief = 1, gloss = 1, skin = 1, wounds = 1, sunShadows = 1, grass = 1, inside = 1, glowAir = 1, sparks = 1, dust = 1, fireflies = 1, haze = 1, fireShadows = 1, daylight = 1, beams = 1, steady = 1, detail = 1, litter = 1, rocks = 1;
     // Gothic I: the sky of the game with its barrier, instead of our clouds
     bool valley = true;
     // Gothic I: how far the world is drawn. 0 = as the game does, 1 = the whole map
@@ -84,6 +86,12 @@ namespace ENGINE {
   // everything that we have in video memory goes
   void Post_Free();
 
+  // Wounds.cpp: around the drawing of a body
+  int Wounds_Begin(zCVob* vob, const Place& place, float (*out)[4], bool* dry);
+  void Wounds_End();
+  // for tests: 0 blade, 1 point, 2 club, 3 fire, 4 cold, 5 claws, 6 lightning
+  void Wounds_Test(oCNpc* npc, int kind, const float from[3], float high);
+
   // Post.cpp: change the picture that has been drawn so far
   struct View { float nearest, farthest, halfWidth, halfHeight; };
   // compiles the shaders in another thread
@@ -112,6 +120,8 @@ namespace ENGINE {
   // not, 1 = light shines through. nullptr = no plant
   void Post_Plant(const float at[4], float much, bool tree);
   bool Post_OwnWind();
+  // the next thing is a body of a person or an animal, with so many wounds: three rows each, see PS_Body. dry: no blood in it. count < 0: no body
+  void Post_Body(int count, const float (*wounds)[4], bool dry);
   void Post_Detail(int kind, bool world);
   // the next thing is a tree: middle of its crown seen from the camera, radius, a number of its own, 3 x nothing. nullptr = no tree
   void Post_Crown(const float* crown);

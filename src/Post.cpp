@@ -52,8 +52,8 @@ static IDirect3DVertexShader9* g_vs = nullptr;
 static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock", "VS_Plant", "VS_WorldLeaf", "VS_Wall", "VS_Fall", "VS_Mist" };
 enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, VS_ROCK, VS_PLANT, VS_WORLDLEAF, VS_WALL, VS_FALL, VS_MIST, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Fall", "PS_Wall", "PS_Around", "PS_Mist" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, FALL, WALL, AROUND, MIST, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Fall", "PS_Wall", "PS_Around", "PS_Mist", "PS_Body" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, FALL, WALL, AROUND, MIST, BODY, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -334,6 +334,19 @@ static bool PlantShader(DWORD fvf, bool leaf) {
   return true;
 }
 
+static bool g_body = false;
+static void BindNoise();
+void Post_Body(int count, const float (*wounds)[4], bool dry) {
+  g_body = count >= 0 && Post_OwnWind();
+  if (!g_body) return;
+  float n[25][4] = {};
+  if (count > 0) memcpy(n[0], wounds, count * 48);
+  // out of reach
+  for (int i = count; i < 8; i++) n[i * 3][2] = -1e6f;
+  n[24][0] = (float)count; n[24][1] = std::min(g_set.skin, 2.0f); n[24][2] = dry ? 1.0f : 0.0f;
+  g_device->SetPixelShaderConstantF(100, n[0], 25);
+  BindNoise();
+}
 float Post_WallPicture(IDirect3DTexture9* picture, bool turned, int grain) {
   D3DSURFACE_DESC d{};
   picture->GetLevelDesc(0, &d);
@@ -417,7 +430,7 @@ static bool ReliefOn() {
       for (int i = 0; i < g_putCount; i++) g_device->GetTexture(i, &g_put[i]);
       if (kind == 2) { g_device->SetTexture(2, g_put[0]); g_device->SetTexture(0, texture); }
       g_device->SetTexture(1, h.texture);
-      g_device->SetPixelShader(g_ps[kind == 2 ? RELIEFLIT : g_fastRelief ? RELIEFFAST : RELIEF]);
+      g_device->SetPixelShader(g_ps[kind == 2 ? RELIEFLIT : g_fastRelief ? (g_body ? BODY : RELIEFFAST) : RELIEF]);
       const float size[4] = { (float)std::clamp<UINT>(std::max(d.Width, d.Height), 16, 512), 0, 0, 0 };
       if (g_fastRelief) { g_device->SetPixelShaderConstantF(62, size, 1); ReliefFog(); SetDetail(); }
       // the trunk of a tree leans with it

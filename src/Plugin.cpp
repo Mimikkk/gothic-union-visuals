@@ -91,6 +91,8 @@ static void ReadSettings() {
 #endif
   g_wanted.relief = percent("Relief");
   g_wanted.gloss = percent("Gloss");
+  g_wanted.skin = percent("Skin");
+  g_wanted.wounds = percent("Wounds");
   g_wanted.sunShadows = percent("SunShadows");
   g_wanted.inside = percent("InsideLight");
   g_wanted.glowAir = percent("GlowingAir");
@@ -212,6 +214,43 @@ static bool StillCamera(zMAT4& m) {
   return true;
 }
 // ZVISUALS_TAKE=<pictures>: the player takes something every two seconds, and so many pictures are saved one by one
+static int WoundTest() { static const int k = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_WOUND", v, sizeof(v)) > 0 ? atoi(v) : -1; }(); return k; }
+// ZVISUALS_WOUND=<kind of wound, 9 = one of each>, ZVISUALS_WHO=<instance>: such an animal appears, is hurt, and the camera stays beside it.
+// 10 = the engine itself hurts it, with a blade, fire and an arrow
+static void WoundCamera(zMAT4& m) {
+  static oCNpc* who = nullptr;
+  static zVEC3 stand;
+  oCNpc* hero = oCNpc::player;
+  if (WoundTest() < 0 || !hero || !hero->homeWorld) return;
+  if (g_testFrame == 30) {
+    char name[64] = "SCAVENGER";
+    GetEnvironmentVariableA("ZVISUALS_WHO", name, sizeof(name));
+    const int index = parser->GetIndex(zSTRING(name));
+    if (index >= 0) who = ogame->GetSpawnManager()->SummonNpc(index, hero->GetPositionWorld() + hero->GetAtVectorWorld() * 260.0f, 100);
+    Log("TEST wound: %s is %d, %s", name, index, who ? "there" : "NOT there");
+  }
+  if (!who || !who->homeWorld) return;
+  const zVEC3 at = who->GetPositionWorld(), side = who->GetRightVectorWorld(), ahead = who->GetAtVectorWorld();
+  const zTBBox3D& b = who->bbox3D;
+  const float large = std::max({ b.maxs[0] - b.mins[0], b.maxs[1] - b.mins[1], b.maxs[2] - b.mins[2] });
+  zVEC3 eye = at + side * (large * 0.50f + 35) + ahead * large * 0.25f;
+  eye[1] += large * 0.22f;
+  const float from[3] = { eye[0], eye[1], eye[2] };
+  if (g_testFrame == 110 && WoundTest() < 10) who->attribute[0] = std::max(who->attribute[1] * 6 / 10, 1);
+  if (WoundTest() < 9 && g_testFrame == 120) Wounds_Test(who, WoundTest(), from, 0.65f);
+  if (WoundTest() == 9 && g_testFrame >= 120 && g_testFrame < 120 + 35 && g_testFrame % 5 == 0) Wounds_Test(who, (g_testFrame - 120) / 5, from, 0.35f + 0.09f * ((g_testFrame - 120) / 5 % 6));
+  if (WoundTest() == 10 && (g_testFrame == 120 || g_testFrame == 150 || g_testFrame == 180)) {
+    who->attribute[0] = who->attribute[1] = 1000;
+    const int kind = g_testFrame == 120 ? oEDamageType_Edge : g_testFrame == 150 ? oEDamageType_Fire : oEDamageType_Point;
+    ((zCVob*)who)->OnDamage(hero, hero, 300, kind, who->GetPositionWorld());
+    Log("TEST wound: the engine did %d, life %d", kind, who->attribute[0]);
+  }
+  float look[3] = { at[0] - eye[0], (b.mins[1] + b.maxs[1]) / 2 - eye[1], at[2] - eye[2] };
+  const float l = sqrtf(look[0] * look[0] + look[1] * look[1] + look[2] * look[2]), f = std::max(sqrtf(look[0] * look[0] + look[2] * look[2]), 1.0f);
+  for (float& v : look) v /= l;
+  const float right[3] = { look[2] * l / f, 0, -look[0] * l / f }, up[3] = { look[1] * right[2], look[2] * right[0] - look[0] * right[2], -look[1] * right[0] };
+  for (int i = 0; i < 3; i++) { m[i][0] = right[i]; m[i][1] = up[i]; m[i][2] = look[i]; m[i][3] = eye[i]; }
+}
 static int TestTake() {
   static const int count = [] {
     char v[8] = {};
@@ -423,7 +462,7 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   }
   zMAT4 seen{};
   zCVob* const still = !eyes && TestHour() >= 0 && ogame && world == ogame->GetGameWorld() ? camera.connectedVob : nullptr;
-  if (still) { seen = still->trafoObjToWorld; StillCamera(still->trafoObjToWorld); }
+  if (still) { seen = still->trafoObjToWorld; StillCamera(still->trafoObjToWorld); WoundCamera(still->trafoObjToWorld); }
   struct Back { zCVob* v; zMAT4& m; ~Back() { if (v) v->trafoObjToWorld = m; } } back{ still, seen };
   const bool ours = g_set.shader && ogame && world == ogame->GetGameWorld();
   if (ours) {
@@ -837,7 +876,15 @@ static int DrawVob(zCVob* vob, zTRenderContext& context) {
     const float high = b.maxs[1] - b.mins[1], at[4] = { vob->trafoObjToWorld[0][3], b.mins[1], vob->trafoObjToWorld[2][3], std::max(high, 20.0f) };
     Post_Plant(at, 1, high > 420);
   }
+  const bool body = depth > 0 && depth < 1 && vob->type == zVOB_TYPE_NSC;
+  if (body) {
+    float wounds[24][4] = {};
+    bool dry = false;
+    const int count = Wounds_Begin(vob, g_place, wounds, &dry);
+    if (count > 0 || g_set.skin > 0) Post_Body(count, wounds, dry);
+  }
   const int result = Hook_VobRender(vob, context);
+  if (body) { Wounds_End(); Post_Body(-1, nullptr, false); }
   if (plant) Post_Plant(nullptr, 0, false);
   if (person) Post_Person(false, nullptr);
   if (depth > 0) Post_Relief(0, 0, 0);
