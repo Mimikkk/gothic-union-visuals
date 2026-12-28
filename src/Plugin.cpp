@@ -96,6 +96,7 @@ static void ReadSettings() {
   g_wanted.contact = percent("ContactShadows");
   g_wanted.fog = percent("ValleyFog");
   g_wanted.ground = percent("GroundShape");
+  g_wanted.scale = percent("RenderScale");
   g_wanted.round = percent("RoundBodies");
   g_wanted.waves = percent("Waves");
   g_wanted.clutter = percent("Clutter");

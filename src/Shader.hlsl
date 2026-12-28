@@ -2417,6 +2417,58 @@ float4 PS_Fog(float2 t : TEXCOORD0) : COLOR {
   return float4(min(light, 1), through);
 }
 
+// A small picture made large, after FidelityFX Super Resolution 1 (AMD, MIT license): twelve pixels around the place, and the filter is drawn out along
+// the edge that runs through it. Never brighter or darker than the four nearest pixels
+void Along(inout float2 way, inout float sure, float much, float a, float b, float c, float d, float e) {
+  // the cross of c: a above, b left, d right, e below
+  float dc = d - c, cb = c - b, x = saturate(abs(d - b) / max(max(abs(dc), abs(cb)), 0.0001));
+  float ec = e - c, ca = c - a, y = saturate(abs(e - a) / max(max(abs(ec), abs(ca)), 0.0001));
+  way += float2(d - b, e - a) * much;
+  sure += (x * x + y * y) * much;
+}
+float4 PS_Larger(float2 t : TEXCOORD0) : COLOR {
+  float2 at = t / Pixel.xy - 0.5, base = floor(at), f = at - base;
+  float3 c[12];
+  float l[12];
+  static const float2 kPlace[12] = { float2(0, -1), float2(1, -1), float2(-1, 0), float2(0, 0), float2(1, 0), float2(2, 0), float2(-1, 1), float2(0, 1), float2(1, 1), float2(2, 1), float2(0, 2), float2(1, 2) };
+  [unroll] for (int i = 0; i < 12; i++) { c[i] = tex2Dlod(Picture, float4((base + kPlace[i] + 0.5) * Pixel.xy, 0, 0)).rgb; l[i] = c[i].g + 0.5 * (c[i].r + c[i].b); }
+  float2 way = 0;
+  float sure = 0;
+  Along(way, sure, (1 - f.x) * (1 - f.y), l[0], l[2], l[3], l[4], l[7]);
+  Along(way, sure, f.x * (1 - f.y), l[1], l[3], l[4], l[5], l[8]);
+  Along(way, sure, (1 - f.x) * f.y, l[3], l[6], l[7], l[8], l[10]);
+  Along(way, sure, f.x * f.y, l[4], l[7], l[8], l[9], l[11]);
+  float size = dot(way, way);
+  way = size < 1.0 / 32768 ? float2(1, 0) : way / sqrt(size);
+  sure = sure * 0.5;
+  sure *= sure;
+  float stretch = dot(way, way) / max(abs(way.x), abs(way.y));
+  float2 scale = float2(1 + (stretch - 1) * sure, 1 - 0.5 * sure);
+  float lobe = 0.5 + (0.25 - 0.04 - 0.5) * sure, end = 1 / lobe;
+  float3 sum = 0;
+  float all = 0;
+  [unroll] for (int k = 0; k < 12; k++) {
+    float2 o = kPlace[k] - f, v = float2(o.x * way.x + o.y * way.y, -o.x * way.y + o.y * way.x) * scale;
+    float d2 = min(dot(v, v), end), b = 0.4 * d2 - 1, a = lobe * d2 - 1;
+    b *= b; a *= a;
+    float w = (1.5625 * b - 0.5625) * a;
+    sum += c[k] * w;
+    all += w;
+  }
+  float3 low = min(min(c[3], c[4]), min(c[7], c[8])), high = max(max(c[3], c[4]), max(c[7], c[8]));
+  return float4(clamp(sum / all, low, high), 1);
+}
+// and sharper, as far as the neighbours allow
+float4 PS_Crisp(float2 t : TEXCOORD0) : COLOR {
+  float3 e = tex2Dlod(Picture, float4(t, 0, 0)).rgb, b = tex2Dlod(Picture, float4(t - float2(0, Pixel.y), 0, 0)).rgb, d = tex2Dlod(Picture, float4(t - float2(Pixel.x, 0), 0, 0)).rgb;
+  float3 f = tex2Dlod(Picture, float4(t + float2(Pixel.x, 0), 0, 0)).rgb, h = tex2Dlod(Picture, float4(t + float2(0, Pixel.y), 0, 0)).rgb;
+  float3 low = min(min(b, d), min(f, h)), high = max(max(b, d), max(f, h));
+  float3 hitLow = min(low, e) / max(4 * high, 0.0001), hitHigh = (1 - max(high, e)) / min(4 * low - 4, -0.0001);
+  float3 lobe3 = max(-hitLow, hitHigh);
+  float lobe = max(-0.1875, min(max(lobe3.r, max(lobe3.g, lobe3.b)), 0)) * Pixel.z;
+  return float4(((b + d + f + h) * lobe + e) / (4 * lobe + 1), 1);
+}
+
 // How bright the picture is: the mean of the logarithm, as the eye does it. The sky counts less, the middle more. Pixel.z: how much of the
 // new value is taken in this picture
 float4 PS_Meter(float2 t : TEXCOORD0) : COLOR {
