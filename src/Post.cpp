@@ -52,8 +52,8 @@ static IDirect3DVertexShader9* g_vs = nullptr;
 static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock", "VS_Plant", "VS_WorldLeaf", "VS_Wall", "VS_Fall", "VS_Mist", "VS_Clutter", "VS_Ground" };
 enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, VS_ROCK, VS_PLANT, VS_WORLDLEAF, VS_WALL, VS_FALL, VS_MIST, VS_CLUTTER, VS_GROUND, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Fall", "PS_Wall", "PS_Around", "PS_Mist", "PS_Body", "PS_Clutter", "PS_Fog" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, FALL, WALL, AROUND, MIST, BODY, CLUTTER, FOG, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Fall", "PS_Wall", "PS_Around", "PS_Mist", "PS_Body", "PS_Clutter", "PS_Fog", "PS_Larger", "PS_Crisp" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, FALL, WALL, AROUND, MIST, BODY, CLUTTER, FOG, LARGER, CRISP, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -180,6 +180,86 @@ typedef HRESULT(WINAPI* DrawIndexedFn)(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT,
 static DrawFn Hook_Draw = nullptr;
 static DrawIndexedFn Hook_DrawIndexed = nullptr;
 
+// ================================================================ fewer pixels
+// The world is drawn into a smaller picture, which is made large again at the end, in the way of FidelityFX Super Resolution 1 by AMD: along edges, not
+// across them, and then sharpened. Texts and the bars of the game are drawn afterwards, in full size
+typedef HRESULT(WINAPI* SetViewFn)(IDirect3DDevice9*, const D3DVIEWPORT9*);
+typedef HRESULT(WINAPI* DrawUpFn)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, const void*, UINT);
+typedef HRESULT(WINAPI* DrawIndexedUpFn)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT, UINT, const void*, D3DFORMAT, const void*, UINT);
+static SetViewFn Hook_SetView = nullptr;
+static DrawUpFn Hook_DrawUp = nullptr;
+static DrawIndexedUpFn Hook_DrawIndexedUp = nullptr;
+static IDirect3DTexture9* g_low = nullptr, * g_large = nullptr;
+static IDirect3DSurface9* g_lowSurface = nullptr, * g_lowDepth = nullptr, * g_fullTarget = nullptr, * g_fullDepth = nullptr;
+static UINT g_lowSize[2] = {}, g_fullSize[2] = {};
+static D3DFORMAT g_lowFormat = D3DFMT_UNKNOWN;
+static bool g_scaled = false;
+static void DropLow() { Drop(g_lowSurface); Drop(g_low); Drop(g_large); Drop(g_lowDepth); g_lowSize[0] = 0; }
+static HRESULT WINAPI SetView_h(IDirect3DDevice9* device, const D3DVIEWPORT9* v) {
+  if (!g_scaled || !v || device != g_device || (v->X + v->Width <= g_lowSize[0] && v->Y + v->Height <= g_lowSize[1])) return Hook_SetView(device, v);
+  IDirect3DSurface9* now = nullptr;
+  device->GetRenderTarget(0, &now);
+  const bool low = now == g_lowSurface;
+  Drop(now);
+  if (!low) return Hook_SetView(device, v);
+  D3DVIEWPORT9 less = *v;
+  auto fit = [](DWORD a, int i) { return (DWORD)((unsigned long long)a * g_lowSize[i] / g_fullSize[i]); };
+  less.X = fit(v->X, 0); less.Y = fit(v->Y, 1);
+  less.Width = std::max<DWORD>(fit(v->X + v->Width, 0) - less.X, 1); less.Height = std::max<DWORD>(fit(v->Y + v->Height, 1) - less.Y, 1);
+  return Hook_SetView(device, &less);
+}
+// corners that the game has already put on the screen: their numbers are pixels of the full size
+static bool OnScreenNow(IDirect3DDevice9* device) { DWORD fvf = 0; if (!g_scaled || device != g_device) return false; device->GetFVF(&fvf); return (fvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW; }
+static std::vector<BYTE> g_less;
+static const void* Less(const void* from, UINT count, UINT stride) {
+  g_less.resize(count * stride);
+  memcpy(g_less.data(), from, g_less.size());
+  const float sx = (float)g_lowSize[0] / g_fullSize[0], sy = (float)g_lowSize[1] / g_fullSize[1];
+  for (UINT i = 0; i < count; i++) { float* p = (float*)&g_less[i * stride]; p[0] = (p[0] + 0.5f) * sx - 0.5f; p[1] = (p[1] + 0.5f) * sy - 0.5f; }
+  return g_less.data();
+}
+static UINT CornersOf(D3DPRIMITIVETYPE type, UINT count) { return type == D3DPT_TRIANGLELIST ? count * 3 : type == D3DPT_LINELIST ? count * 2 : type == D3DPT_POINTLIST ? count : type == D3DPT_LINESTRIP ? count + 1 : count + 2; }
+static HRESULT WINAPI DrawUp_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, UINT count, const void* points, UINT stride) {
+  if (OnScreenNow(device)) points = Less(points, CornersOf(type, count), stride);
+  return Hook_DrawUp(device, type, count, points, stride);
+}
+static HRESULT WINAPI DrawIndexedUp_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, UINT lowest, UINT vertices, UINT count, const void* corners, D3DFORMAT format, const void* points, UINT stride) {
+  if (OnScreenNow(device)) points = Less(points, lowest + vertices, stride);
+  return Hook_DrawIndexedUp(device, type, lowest, vertices, count, corners, format, points, stride);
+}
+// the same from a buffer. False: draw it as it is
+static bool DrawLess(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, bool indexed, INT base, UINT lowest, UINT vertices, UINT start, UINT count) {
+  if (!OnScreenNow(device)) return false;
+  IDirect3DVertexBuffer9* vb = nullptr;
+  IDirect3DIndexBuffer9* ib = nullptr;
+  UINT offset = 0, stride = 0;
+  device->GetStreamSource(0, &vb, &offset, &stride);
+  if (indexed) device->GetIndices(&ib);
+  const UINT first = indexed ? base + lowest : start, many = indexed ? vertices : CornersOf(type, count);
+  bool fine = vb && stride >= 16 && (!indexed || ib) && many > 0;
+  void* p = nullptr;
+  if (fine) fine = SUCCEEDED(vb->Lock(offset + first * stride, many * stride, &p, D3DLOCK_READONLY | D3DLOCK_NOOVERWRITE)) || SUCCEEDED(vb->Lock(offset + first * stride, many * stride, &p, D3DLOCK_READONLY));
+  if (fine) {
+    const void* points = Less(p, many, stride);
+    vb->Unlock();
+    if (!indexed) fine = SUCCEEDED(Hook_DrawUp(device, type, count, points, stride));
+    else {
+      D3DINDEXBUFFER_DESC d{};
+      ib->GetDesc(&d);
+      const UINT wide = d.Format == D3DFMT_INDEX32 ? 4 : 2, all = CornersOf(type, count);
+      static std::vector<DWORD> corners;
+      corners.resize(all);
+      fine = SUCCEEDED(ib->Lock(start * wide, all * wide, &p, D3DLOCK_READONLY | D3DLOCK_NOOVERWRITE)) || SUCCEEDED(ib->Lock(start * wide, all * wide, &p, D3DLOCK_READONLY));
+      if (fine) { for (UINT i = 0; i < all; i++) corners[i] = (wide == 4 ? ((DWORD*)p)[i] : ((WORD*)p)[i]) - lowest; ib->Unlock(); fine = SUCCEEDED(Hook_DrawIndexedUp(device, type, 0, many, count, corners.data(), D3DFMT_INDEX32, points, stride)); }
+    }
+    device->SetStreamSource(0, vb, offset, stride);
+    if (indexed) device->SetIndices(ib);
+  }
+  Drop(vb);
+  Drop(ib);
+  return fine;
+}
+
 // What the relief needs differs with the way in which a wall is drawn, and what is drawn without relief needs none of it.
 // 0 = as the game wants it, 3 = only sharper, 1 = one texture, 2 = a texture and a light map: walls of caves and houses
 struct Change { bool sampler; DWORD slot, state, before; };
@@ -217,7 +297,8 @@ static void Kind(int kind) {
   g_kind = kind;
   if (!kind) return;
   // the game reads its textures in the simplest way, and ground that is seen at a flat angle turns into streaks
-  const float closer = -0.35f;
+  // with fewer pixels the pictures would be read too coarsely
+  const float closer = -0.35f + (g_scaled ? log2f((float)g_lowSize[0] / g_fullSize[0]) : 0);
   Set(true, 0, D3DSAMP_MINFILTER, D3DTEXF_ANISOTROPIC);
   Set(true, 0, D3DSAMP_MAXANISOTROPY, 16);
   Set(true, 0, D3DSAMP_MIPMAPLODBIAS, *(const DWORD*)&closer);
@@ -487,7 +568,7 @@ void Post_Person(bool on, const Place* place) { g_person = on && !g_is11 && !g_b
 static HRESULT WINAPI Draw_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, UINT start, UINT count) {
   const bool on = g_reliefDepth > 0 && device == g_device && ReliefOn();
   HRESULT hr = S_OK;
-  if (!on || !Rounded(device, type, false, 0, start, count)) hr = Hook_Draw(device, type, start, count);
+  if ((!on || !Rounded(device, type, false, 0, start, count)) && !DrawLess(device, type, false, 0, 0, 0, start, count)) hr = Hook_Draw(device, type, start, count);
   if (on) ReliefOff();
   if (g_person && device == g_device && Shadow_PersonBegin(device, *g_person)) { Hook_Draw(device, type, start, count); Shadow_PersonEnd(device); }
   return hr;
@@ -495,7 +576,7 @@ static HRESULT WINAPI Draw_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, UI
 static HRESULT WINAPI DrawIndexed_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, INT base, UINT lowest, UINT vertices, UINT start, UINT count) {
   const bool on = g_reliefDepth > 0 && device == g_device && ReliefOn();
   HRESULT hr = S_OK;
-  if (!on || !Rounded(device, type, true, base, start, count)) hr = Hook_DrawIndexed(device, type, base, lowest, vertices, start, count);
+  if ((!on || !Rounded(device, type, true, base, start, count)) && !DrawLess(device, type, true, base, lowest, vertices, start, count)) hr = Hook_DrawIndexed(device, type, base, lowest, vertices, start, count);
   if (on) ReliefOff();
   if (g_person && device == g_device && Shadow_PersonBegin(device, *g_person)) { Hook_DrawIndexed(device, type, base, lowest, vertices, start, count); Shadow_PersonEnd(device); }
   return hr;
@@ -577,6 +658,14 @@ static HRESULT WINAPI SetMaterial_h(IDirect3DDevice9* device, const D3DMATERIAL9
   return Hook_SetMaterial(device, &m);
 }
 
+// the game gets its own picture back, without ours
+static void ScaleOff() {
+  if (!g_scaled) return;
+  g_scaled = false;
+  if (g_device) { g_device->SetRenderTarget(0, g_fullTarget); g_device->SetDepthStencilSurface(g_fullDepth); }
+  Drop(g_fullTarget);
+  Drop(g_fullDepth);
+}
 static void DropTextures() {
   if (g_depthSurface && g_device) {
     IDirect3DSurface9* now = nullptr;
@@ -615,12 +704,12 @@ static ResetFn Hook_Reset = nullptr;
 static ResetExFn Hook_ResetEx = nullptr;
 
 static HRESULT WINAPI BeginScene_h(IDirect3DDevice9* device) {
-  if (g_device != device) { DropTextures(); Drop(g_vs); for (auto& v : g_moreVs) Drop(v); Drop(g_layout); for (auto& p : g_ps) Drop(p); g_device = device; }
+  if (g_device != device) { ScaleOff(); DropTextures(); DropLow(); Drop(g_vs); for (auto& v : g_moreVs) Drop(v); Drop(g_layout); for (auto& p : g_ps) Drop(p); g_device = device; }
   return Hook_BeginScene(device);
 }
 // textures in video memory have to be gone before the device can change its size
-static HRESULT WINAPI Reset_h(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* p) { if (device == g_device) DropTextures(); return Hook_Reset(device, p); }
-static HRESULT WINAPI ResetEx_h(IDirect3DDevice9Ex* device, D3DPRESENT_PARAMETERS* p, D3DDISPLAYMODEEX* m) { if (device == g_device) DropTextures(); return Hook_ResetEx(device, p, m); }
+static HRESULT WINAPI Reset_h(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* p) { if (device == g_device) { ScaleOff(); DropTextures(); DropLow(); } return Hook_Reset(device, p); }
+static HRESULT WINAPI ResetEx_h(IDirect3DDevice9Ex* device, D3DPRESENT_PARAMETERS* p, D3DDISPLAYMODEEX* m) { if (device == g_device) { ScaleOff(); DropTextures(); DropLow(); } return Hook_ResetEx(device, p, m); }
 
 static void FindDevice() {
   g_searched = true;
@@ -654,6 +743,9 @@ static void FindDevice() {
     Hook_SetState = hook(f[57], &SetState_h);
     Hook_SetTransform = hook(f[44], &SetTransform_h);
     Hook_Draw = hook(f[81], &Draw_h);
+    Hook_SetView = hook(f[47], &SetView_h);
+    Hook_DrawUp = hook(f[83], &DrawUp_h);
+    Hook_DrawIndexedUp = hook(f[84], &DrawIndexedUp_h);
     Hook_SetLight = hook(f[51], &SetLight_h);
     Hook_SetMaterial = hook(f[49], &SetMaterial_h);
     Hook_SetStage = hook(f[67], &SetStage_h);
@@ -1268,8 +1360,90 @@ void Post_Shore(float sea, float lake) {
   g_shore[3] = g_set.valley ? 1.0f : 0.0f;
 #endif
 }
+// before the world is drawn: from here on into the smaller picture
+static void ScaleOn() {
+  static bool failed = false;
+  const float part = std::clamp(g_set.scale, 0.5f, 1.0f);
+  if (g_scaled || failed || !g_device || g_broken || !g_vs || !g_set.shader || part > 0.99f || !Hook_SetView || !g_fastRelief) return;
+  IDirect3DSurface9* target = nullptr, * depth = nullptr;
+  g_device->GetRenderTarget(0, &target);
+  g_device->GetDepthStencilSurface(&depth);
+  D3DSURFACE_DESC d{}, z{};
+  if (target) target->GetDesc(&d);
+  if (depth) depth->GetDesc(&z);
+  const UINT w = (UINT)(d.Width * part) & ~1u, h = (UINT)(d.Height * part) & ~1u;
+  bool fine = target && depth && d.MultiSampleType == z.MultiSampleType && w >= 320 && h >= 200;
+  static D3DMULTISAMPLE_TYPE samples = D3DMULTISAMPLE_NONE;
+  if (fine && (samples != d.MultiSampleType || g_lowSize[0] != w || g_lowSize[1] != h || g_lowFormat != d.Format || g_fullSize[0] != d.Width || g_fullSize[1] != d.Height)) {
+    DropTextures();
+    DropLow();
+    g_noDepth = false;
+    const D3DFORMAT plain = z.Format == (D3DFORMAT)MAKEFOURCC('I', 'N', 'T', 'Z') ? D3DFMT_D24S8 : z.Format;
+    samples = d.MultiSampleType;
+    // with smooth edges the game draws into a surface of its own, which is put together in the texture at the end
+    if (FAILED(g_device->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, d.Format, D3DPOOL_DEFAULT, &g_low, nullptr)) ||
+        FAILED(samples ? g_device->CreateRenderTarget(w, h, d.Format, samples, d.MultiSampleQuality, FALSE, &g_lowSurface, nullptr) : g_low->GetSurfaceLevel(0, &g_lowSurface)) ||
+        FAILED(g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, d.Format, D3DPOOL_DEFAULT, &g_large, nullptr)) || FAILED(g_device->CreateDepthStencilSurface(w, h, plain, samples, z.MultiSampleQuality, FALSE, &g_lowDepth, nullptr))) { Log("fewer pixels: not possible"); DropLow(); failed = true; fine = false; }
+    else { g_lowSize[0] = w; g_lowSize[1] = h; g_fullSize[0] = d.Width; g_fullSize[1] = d.Height; g_lowFormat = d.Format; Log("the world is drawn in %u x %u, the screen has %u x %u", w, h, d.Width, d.Height); }
+  }
+  if (fine) {
+    D3DVIEWPORT9 view{};
+    g_device->GetViewport(&view);
+    g_fullTarget = target; g_fullDepth = depth;
+    target = depth = nullptr;
+    g_device->SetRenderTarget(0, g_lowSurface);
+    g_device->SetDepthStencilSurface(g_lowDepth);
+    g_scaled = true;
+    // what the game has cleared before is cleared here as well
+    DWORD fog = 0;
+    g_device->GetRenderState(D3DRS_FOGCOLOR, &fog);
+    Hook_Clear(g_device, 0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | (z.Format == D3DFMT_D24S8 || z.Format == (D3DFORMAT)MAKEFOURCC('I', 'N', 'T', 'Z') ? D3DCLEAR_STENCIL : 0), fog, g_reverse[0] > 0 ? 0.0f : 1.0f, 0);
+    g_device->SetViewport(&view);
+  }
+  Drop(target);
+  Drop(depth);
+}
+// after everything of ours: large again
+static void ScaleBack() {
+  if (!g_scaled) return;
+  IDirect3DStateBlock9* before = nullptr;
+  D3DVIEWPORT9 view{};
+  IDirect3DSurface9* large = nullptr, * full = g_fullTarget, * depth = g_fullDepth;
+  g_fullTarget = g_fullDepth = nullptr;
+  g_scaled = false;
+  if (SUCCEEDED(g_device->CreateStateBlock(D3DSBT_ALL, &before)) && SUCCEEDED(g_large->GetSurfaceLevel(0, &large))) {
+    const bool began = SUCCEEDED(Hook_BeginScene(g_device));
+    g_device->SetDepthStencilSurface(nullptr);
+    const DWORD states[][2] = { { D3DRS_ZENABLE, FALSE }, { D3DRS_ZWRITEENABLE, FALSE }, { D3DRS_ALPHABLENDENABLE, FALSE }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE }, { D3DRS_CULLMODE, D3DCULL_NONE }, { D3DRS_FOGENABLE, FALSE },
+      { D3DRS_SCISSORTESTENABLE, FALSE }, { D3DRS_FILLMODE, D3DFILL_SOLID }, { D3DRS_SRGBWRITEENABLE, FALSE }, { D3DRS_CLIPPLANEENABLE, 0 }, { D3DRS_COLORWRITEENABLE, 15 } };
+    for (auto& s : states) g_device->SetRenderState((D3DRENDERSTATETYPE)s[0], s[1]);
+    for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(0, a, D3DTADDRESS_CLAMP);
+    for (auto f : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(0, f, D3DTEXF_POINT);
+    g_device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+    g_device->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, FALSE);
+    g_device->SetVertexDeclaration(g_layout);
+    g_device->SetVertexShader(g_vs);
+    IDirect3DSurface9* whole = nullptr;
+    if (SUCCEEDED(g_low->GetSurfaceLevel(0, &whole)) && whole != g_lowSurface) g_device->StretchRect(g_lowSurface, nullptr, whole, nullptr, D3DTEXF_NONE);
+    Drop(whole);
+    Pass(g_ps[LARGER], g_low, large, 0, 0);
+    Pass(g_ps[CRISP], g_large, full, 0.85f, 0);
+    if (began) g_device->EndScene();
+    before->Apply();
+  }
+  g_device->SetRenderTarget(0, full);
+  g_device->SetDepthStencilSurface(depth);
+  const D3DVIEWPORT9 all = { 0, 0, g_fullSize[0], g_fullSize[1], 0, 1 };
+  g_device->SetViewport(&all);
+  Drop(large);
+  Drop(before);
+  Drop(full);
+  Drop(depth);
+  Profile_Mark("larger");
+}
 void Post_Begin() {
   if (g_is11) return;
+  ScaleOn();
   if (g_device) DepthAgain();
   Profile_Start(g_device);
   g_steadyOn = g_set.steady > 0 && !g_broken && g_device && g_vs && g_depthSurface && Hook_SetTransform && g_size.Width;
@@ -1297,6 +1471,8 @@ void Post_Aside(bool begin) {
   if (was && Hook_SetTransform) Hook_SetTransform(g_device, D3DTS_PROJECTION, &now);
 }
 void Post_End() {
+  // the picture was not finished by us
+  ScaleBack();
   if (!g_moving && !g_steadyOn) return;
   g_moving = false;
   g_steadyOn = false;
@@ -1431,6 +1607,7 @@ void Post_WaterEnd(const View& eye, const Sun& sun, const Place& place) {
 
 void Post_Late(const View& eye, const Sun& sun, const Place& place) {
   Watch watch("late");
+  struct Large { ~Large() { ScaleBack(); } } large;
   const bool ready = Ready();
   if (g_is11) { Post11_Late(); return; }
   if (!ready) return;

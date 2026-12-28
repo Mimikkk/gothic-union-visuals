@@ -49,6 +49,7 @@ static const Entry kEntries[] = {
   P("Glow", glow, "Glow", "Poświata", "A soft shine around lights", "Miękka poświata wokół świateł"),
   P("SmoothEdges", edges, "Smooth edges", "Wygładzanie krawędzi", "Mixes the steps of edges", "Wygładza schodki na krawędziach"),
   P("SmoothOverTime", steady, "Smooth over time", "Wygładzanie w czasie", "Fine lines stop flickering (TAA)", "Cienkie linie przestają migotać (TAA)"),
+  P("RenderScale", scale, "Resolution of the world (FSR)", "Rozdzielczość świata (FSR)", "Below 100 the world has fewer pixels and is made sharp again: more frames. At least 50", "Poniżej 100 świat ma mniej pikseli i jest wyostrzany: więcej klatek. Najmniej 50"),
   P("SoftTalks", talk, "Soft background in talks", "Rozmycie tła w rozmowach", "The background gets soft during a talk", "Tło rozmywa się podczas rozmowy"),
   T("Light and shadow", "Światło i cień"),
   P("SunShadows", sunShadows, "Sun shadows", "Cienie słońca", "Real shadows of trees, houses and people", "Prawdziwe cienie drzew, domów i ludzi"),
