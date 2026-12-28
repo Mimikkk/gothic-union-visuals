@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstring>
 #include <vector>
+#include <smmintrin.h>
+#include <intrin.h>
 #include "Scene.h"
 #include "Shadow.h"
 
@@ -17,6 +19,19 @@ static int g_roundLevel = 0;
 void Post_Round(int level) { g_roundLevel = level; }
 int Round_Level() { return g_roundLevel; }
 
+// The buffers of the game lie in memory that is slow to read: each plain read waits for the bus. Streaming reads fetch 64 bytes at once
+static void Fetch(void* to, const void* from, size_t bytes) {
+  static const bool able = [] { int r[4]; __cpuid(r, 1); return (r[2] >> 19 & 1) != 0; }();
+  if (!able) { memcpy(to, from, bytes); return; }
+  const BYTE* begin = (const BYTE*)((size_t)from & ~(size_t)15);
+  const size_t skip = (const BYTE*)from - begin, blocks = (skip + bytes + 15) / 16;
+  static std::vector<BYTE> room;
+  room.resize(blocks * 16 + 16);
+  BYTE* out = (BYTE*)(((size_t)room.data() + 15) & ~(size_t)15);
+  _mm_mfence();
+  for (size_t i = 0; i < blocks; i++) _mm_store_si128((__m128i*)(out + i * 16), _mm_stream_load_si128((__m128i*)(begin + i * 16)));
+  memcpy(to, out + skip, bytes);
+}
 static std::vector<RoundPoint> g_from, g_to;
 static std::vector<int> g_corners, g_next;
 
@@ -129,6 +144,8 @@ bool Round_Make(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, bool indexed, I
   device->GetFVF(&fvf);
   static int other = 0;
   if (fvf != (D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1)) { if (g_roundLevel > 0 && other++ < 3) Log("TEST round: format %08lX, %u triangles", fvf, count); return false; }
+  LARGE_INTEGER t0;
+  QueryPerformanceCounter(&t0);
   IDirect3DVertexBuffer9* vb = nullptr;
   IDirect3DIndexBuffer9* ib = nullptr;
   UINT offset = 0, stride = 0;
@@ -145,7 +162,9 @@ bool Round_Make(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, bool indexed, I
       void* p = nullptr;
       const UINT wide = d.Format == D3DFMT_INDEX32 ? 4 : 2;
       fine = SUCCEEDED(ib->Lock(start * wide, all * wide, &p, D3DLOCK_READONLY | D3DLOCK_NOOVERWRITE)) || SUCCEEDED(ib->Lock(start * wide, all * wide, &p, D3DLOCK_READONLY));
-      if (fine) { for (UINT i = 0; i < all; i++) g_corners[i] = base + (wide == 4 ? (int)((DWORD*)p)[i] : ((WORD*)p)[i]); ib->Unlock(); }
+      static std::vector<BYTE> read;
+      read.resize(all * 4);
+      if (fine) { Fetch(read.data(), p, all * wide); ib->Unlock(); for (UINT i = 0; i < all; i++) g_corners[i] = base + (wide == 4 ? (int)((DWORD*)read.data())[i] : ((WORD*)read.data())[i]); }
     }
     else for (UINT i = 0; i < all; i++) g_corners[i] = start + i;
   }
@@ -156,7 +175,7 @@ bool Round_Make(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, bool indexed, I
     fine = low >= 0 && high - low < 40000 && (SUCCEEDED(vb->Lock(offset + low * stride, (high - low + 1) * stride, &p, D3DLOCK_READONLY | D3DLOCK_NOOVERWRITE)) || SUCCEEDED(vb->Lock(offset + low * stride, (high - low + 1) * stride, &p, D3DLOCK_READONLY)));
     if (fine) {
       g_from.resize(high - low + 1);
-      memcpy(g_from.data(), p, g_from.size() * stride);
+      Fetch(g_from.data(), p, g_from.size() * stride);
       vb->Unlock();
       for (int& c : g_corners) c -= low;
       // a buffer that cannot be read gives nothing or nonsense
@@ -169,8 +188,19 @@ bool Round_Make(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, bool indexed, I
   if (told[std::min(g_roundLevel, 2)] < 4 && GetEnvironmentVariableA("ZVISUALS_TEST", nullptr, 0) > 0) { told[std::min(g_roundLevel, 2)]++; Log("TEST round (level %d, fvf ok): %s, %u triangles, %u corners, stride %u, indexed %d, base %d, start %u", g_roundLevel, fine ? "read" : "not read", count, (unsigned)g_from.size(), stride, indexed, base, start); }
   if (vb) vb->Release();
   if (ib) ib->Release();
+  LARGE_INTEGER t1, t2, hz;
+  QueryPerformanceCounter(&t1);
   if (!fine) return false;
   for (int i = 0; i < g_roundLevel && g_corners.size() < 120000; i++) Finer();
+  QueryPerformanceCounter(&t2);
+  static const bool test = GetEnvironmentVariableA("ZVISUALS_PROFILE", nullptr, 0) > 0;
+  if (test) {
+    static double read = 0, work = 0;
+    static int times = 0, all = 0;
+    QueryPerformanceFrequency(&hz);
+    read += (t1.QuadPart - t0.QuadPart) * 1000.0 / hz.QuadPart; work += (t2.QuadPart - t1.QuadPart) * 1000.0 / hz.QuadPart; all += (int)g_corners.size() / 3;
+    if (++times == 400) { Log("ROUND: one mesh takes %.3f ms to read, %.3f ms to make, %d triangles", read / times, work / times, all / times); read = work = 0; times = all = 0; }
+  }
   *points = g_from.data();
   *corners = g_corners.data();
   *pointCount = (UINT)g_from.size();
