@@ -284,10 +284,10 @@ static ClutterMade Build(int cx, int cz, const ClutterSource& from) {
     }
     if (g.kind == SOIL_WALL) {
       // ivy: some walls have a lot of it, most have none
-      for (int i = many(8, area * 95); i > 0 && b.out.points.size() < kFull; i--) {
+      for (int i = many(8, area * 150); i > 0 && b.out.points.size() < kFull; i--) {
         const Spot s = Within(b, g);
         const float here = Wave(s.at.x + s.at.y * 0.35f, s.at.z - s.at.y * 0.35f, 210), region = Wave(s.at.x + 3000, s.at.z, 1100);
-        if (region < 0.46f || here < 0.52f || b.R() > (here - 0.52f) * 7) continue;
+        if (region < 0.46f || here < 0.52f || b.R() > (here - 0.52f) * 14) continue;
         const float size = 3.4f + 3.6f * b.R(), a = b.R() * 6.28f;
         // the normal of a wall may look either way: leaves on both sides
         const float face = b.R() < 0.5f ? -1.0f : 1.0f;
@@ -437,6 +437,14 @@ static void Moving(const Place& place, float life) {
       const P3 x{ place.world[0][0], place.world[1][0], place.world[2][0] }, y{ place.world[0][1], place.world[1][1], place.world[2][1] };
       quad(g_veil, at + P3{ -t.s.way[0] * 10 * k, 3 + r * 0.45f, -t.s.way[1] * 10 * k }, x * r, y * (r * 0.75f), n, (1 - k) * (1 - k) * 0.55f, PUFF, own, t.s.color, 1);
     }
+  }
+  // drops that whoever wades throws up
+  for (const WaterSplash& s : Waves_Splashes()) for (int k = 0; k < 7; k++) {
+    const float a = s.own * 6.28f + k * 0.9f, out_ = (45 + 60 * fabsf(sinf(k * 7.7f + s.own * 9))) * s.much, up = (130 + 90 * fabsf(cosf(k * 5.1f + s.own * 5))) * s.much, y = up * s.age - 490 * s.age * s.age * 0.9f;
+    if (y < 0) continue;
+    const float pale[3] = { 0.40f, 0.44f, 0.46f }, r = 1.1f + 1.5f * fabsf(sinf(k * 3.3f));
+    const P3 x{ place.world[0][0], place.world[1][0], place.world[2][0] }, y2{ place.world[0][1], place.world[1][1], place.world[2][1] };
+    quad(g_veil, { s.at[0] + cosf(a) * out_ * s.age, s.at[1] + y, s.at[2] + sinf(a) * out_ * s.age }, x * r, y2 * r, { 0, 1, 0 }, 0.9f, PUFF, s.own, pale, 1);
   }
   if (life <= 0) return;
   // flies around the dead

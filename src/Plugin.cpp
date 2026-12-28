@@ -92,6 +92,10 @@ static void ReadSettings() {
   g_wanted.relief = percent("Relief");
   g_wanted.gloss = percent("Gloss");
   g_wanted.skin = percent("Skin");
+  g_wanted.materials = percent("Materials");
+  g_wanted.contact = percent("ContactShadows");
+  g_wanted.fog = percent("ValleyFog");
+  g_wanted.waves = percent("Waves");
   g_wanted.clutter = percent("Clutter");
   g_wanted.life = percent("Life");
   g_wanted.wounds = percent("Wounds");
@@ -626,7 +630,7 @@ static void DrawWater(zCRnd_D3D* renderer, void* edx, const View& eye, const Sun
   }
   // a pond as high as the sea has no surf
   Post_Shore(fabsf(lake - place.sea[3]) < 100 && nearest < nearestSea ? -1e6f : place.sea[3], lake);
-  if (!water) { if (Scene_WaterNear(place.world[0][3], place.world[2][3])) Post_LookAround(eye, place); return; }
+  if (!water) { if (g_set.materials > 0 || Scene_WaterNear(place.world[0][3], place.world[2][3])) Post_LookAround(eye, place); return; }
   for (int wanted = 1; wanted <= 2; wanted++) {
     int count = 0;
     for (auto* o : bucket) for (; o; o = o->nextSortObject) count += kind(o) == wanted;
@@ -758,7 +762,12 @@ static bool IsPlant(zCVisual* visual) {
   return k.second;
 }
 // what something is made of, by the name of its picture. See Post_Detail
-static const int kBark = 9;
+static const int kBark = 9, kMetal = 4;
+// grain of the surface, and how it shines
+static void Made(int kind, bool world) {
+  Post_Detail(kind == kBark ? -1 : kind == kMetal ? 0 : kind, world);
+  Post_Stuff(kind == kBark ? 5 : kind < 0 ? 3 : kind);
+}
 static float LeafOf(zCMaterial* material);
 static int MadeOf(zCMaterial* material) {
   zCTexture* texture = material ? material->texture : nullptr;
@@ -773,7 +782,8 @@ static int MadeOf(zCMaterial* material) {
   const char* text = name.ToChar();
   auto has = [&](std::initializer_list<const char*> parts) { for (const char* p : parts) if (text && strstr(text, p)) return true; return false; };
   int kind = -1;
-  if (has({ "WATER", "LAVA", "GLASS", "SKY", "WINDOW", "ICE" })) kind = -1;
+  if (has({ "METAL", "IRON", "EISEN", "STEEL", "STAHL", "COPPER", "KUPFER", "BRONZE", "GOLD", "SILBER", "SILVER", "ANVIL", "AMBOSS", "ARMOR_", "KETTE", "CHAIN", "GITTER", "GRILL" })) kind = kMetal;
+  else if (has({ "WATER", "LAVA", "GLASS", "SKY", "WINDOW", "ICE" })) kind = -1;
   else if (has({ "BARK", "RINDE", "STAMM", "LOG", "TRUNK", "BAUM" })) kind = kBark;
   else if (has({ "WOOD", "HOLZ", "PLANK", "BRETT", "TREE", "BEAM", "BALKEN", "ROOF", "DACH", "DOOR", "CHEST", "BARREL", "FASS", "TABLE", "CRATE", "KISTE", "FENCE", "BOARD" })) kind = 2;
   else if (has({ "STONE", "STEIN", "ROCK", "FELS", "WALL", "BRICK", "MAUER", "CASTLE", "CAVE", "HOEHLE", "MARBLE", "MINE", "RUIN", "TOWER", "PFLASTER", "TEMPLE" })) kind = 0;
@@ -802,7 +812,7 @@ void __fastcall Pack_h(void* manager, void* polygons, void* shader) {
     bark = kind == kBark;
     const int shape = list.GetNum() > 0 && list[0] ? Scene_Shape(list[0]) : 0;
     Post_Picture(list.GetNum() > 0 && list[0] && list[0]->material ? list[0]->material->texture : nullptr, Post_HasRock() && shape != SHAPE_NONE && shape != SHAPE_ROCK && shape != SHAPE_STONE && shape != SHAPE_BEAMS, shape == SHAPE_BEAMS);
-    Post_Detail(kind == kBark ? -1 : kind, true);
+    Made(kind, true);
   }
   // round logs and bark are drawn with all their folds already
   if (relief) Post_Relief((bark ? 0.9f : 1.9f) * g_set.relief, 0.5f * g_set.gloss, g_wetNow);
@@ -859,7 +869,7 @@ static int DrawVob(zCVob* vob, zTRenderContext& context) {
   if (depth >= 1) {
     auto* mesh = zDYNAMIC_CAST<zCProgMeshProto>(vob->visual);
     const int kind = mesh && mesh->numSubMeshes > 0 ? MadeOf(mesh->subMeshList[0].material) : -1;
-    Post_Detail(kind == kBark ? -1 : kind, false);
+    Made(kind, false);
     if (kind == kBark) folds = 0.5f;
     const zTBBox3D& b = vob->bbox3D;
     const float high = b.maxs[1] - b.mins[1];
@@ -875,7 +885,7 @@ static int DrawVob(zCVob* vob, zTRenderContext& context) {
       Post_Crown(crown);
     }
   }
-  else Post_Detail(depth > 0 ? 3 : -1, false);
+  else { Post_Detail(depth > 0 ? 3 : -1, false); Post_Stuff(3); }
   if (depth > 0) Post_Relief(depth * folds * g_set.relief, g_set.gloss, g_wetNow * 0.6f);
   // people within the reach of the detailed shadows
   const bool person = depth > 0 && depth < 1 && g_personShadows && FromCamera(vob) < 2600;

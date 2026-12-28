@@ -21,7 +21,7 @@ namespace ENGINE {
     float shadows = 1, clarity = 1, sharpness = 1, colors = 1, glow = 1;
     // the last two need a depth map
     float edges = 1, corners = 1, sky = 1, rays = 1, air = 1, lamps = 1, bounce = 1;
-    float water = 1, wet = 1, mist = 1, talk = 1, wind = 1, clouds = 1, relief = 1, gloss = 1, skin = 1, wounds = 1, clutter = 1, life = 1, sunShadows = 1, grass = 1, inside = 1, glowAir = 1, sparks = 1, dust = 1, fireflies = 1, haze = 1, fireShadows = 1, daylight = 1, beams = 1, steady = 1, detail = 1, litter = 1, rocks = 1;
+    float water = 1, wet = 1, mist = 1, talk = 1, wind = 1, clouds = 1, relief = 1, gloss = 1, skin = 1, materials = 1, contact = 1, fog = 1, waves = 1, wounds = 1, clutter = 1, life = 1, sunShadows = 1, grass = 1, inside = 1, glowAir = 1, sparks = 1, dust = 1, fireflies = 1, haze = 1, fireShadows = 1, daylight = 1, beams = 1, steady = 1, detail = 1, litter = 1, rocks = 1;
     // Gothic I: the sky of the game with its barrier, instead of our clouds
     bool valley = true;
     // Gothic I: how far the world is drawn. 0 = as the game does, 1 = the whole map
@@ -61,7 +61,7 @@ namespace ENGINE {
   // player's feet, strength of the water. The same order as in the shader, from register 33 on
   // Then: strength of the clouds, rain, how far the wind has moved them, light of the sun or moon.
   // Then: lightning, shadows of the clouds, rings of raindrops, 1 = outdoors
-  struct Place { float world[3][4], above[4], weather[4], sea[4], clouds[4], rain[4]; };
+  struct Place { float world[3][4], above[4], weather[4], sea[4], clouds[4], rain[4], hour = 12; };
   Place PlaceNow(zCCamera& camera);
   // 0 = the player is under a roof, 1 = outdoors
   float SunOpen();
@@ -123,6 +123,8 @@ namespace ENGINE {
   // the next thing is a body of a person or an animal, with so many wounds: three rows each, see PS_Body. dry: no blood in it. count < 0: no body
   void Post_Body(int count, const float (*wounds)[4], bool dry);
   void Post_Detail(int kind, bool world);
+  // 0 stone, 1 soil, 2 wood, 3 cloth and leather, 4 metal, 5 bark: how it sends light back
+  void Post_Stuff(int kind);
   // the next thing is a tree: middle of its crown seen from the camera, radius, a number of its own, 3 x nothing. nullptr = no tree
   void Post_Crown(const float* crown);
   // while a person is drawn: once more, seen from the sun

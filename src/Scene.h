@@ -52,6 +52,8 @@ namespace ENGINE {
   bool Scene_CopyClutter(int x, int z, ClutterSource& out);
   // for tests: a place with much of one kind of soil (the number-th best square)
   bool Scene_BestPlace(int kind, int number, float at[3]);
+  // the height of the low land around a place: where fog collects
+  float Scene_Low(const float at[3]);
   // where people and animals have just put their feet: place, direction, how soft the ground is (0 = stone), size
   struct Step { float at[3], n[3], way[2], soft, size, color[3]; bool wet; };
   void Scene_Steps(const float eye[3], std::vector<Step>& out);
