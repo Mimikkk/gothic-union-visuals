@@ -66,6 +66,7 @@ namespace ENGINE {
 
   // Round.cpp: rounder people, animals and trunks
   int Round_Level();
+bool Round_Torn();
   // the rows of Wounds_Begin, for the body that is drawn next
   void Round_Wounds(int count, const float (*rows)[4]);
   bool Round_Make(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, bool indexed, INT base, UINT start, UINT count, const void** points, const void** corners, UINT* pointCount, UINT* triangles);

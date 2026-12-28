@@ -996,7 +996,8 @@ void VS_Piece(float3 at : POSITION, float2 u : TEXCOORD0, float3 n : NORMAL, flo
   o = CloserThan(p, 0);
   round_ = FromWorld(n);
   uv = u;
-  light = float4(lerp(GrassLight[0].rgb, GrassLight[1].rgb, set.a) * (0.75 + 0.25 * n.y), 1);
+  // set.b: how much darker it is there
+  light = float4(lerp(GrassLight[0].rgb, GrassLight[1].rgb, set.a) * (0.75 + 0.25 * n.y) * (1 - set.b), 1);
   more = float4(at, set.r);
 }
 // Walls, roofs and beams: the height map of their picture moves the corners
@@ -1952,40 +1953,34 @@ float4 PS_ReliefFast(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TE
 }
 
 // ================================================================ bodies: skin and wounds
+// Three layers: a small opening, a soaked stain around it that is much larger, and what has dried. The stain only colors the picture of the body, so
+// that what was painted there stays visible, and nothing is sharper than that picture is.
 // For each wound: place and kind + a random number, direction out of the skin and age in seconds, direction of the cut and size in cm
 float4 Wound[24] : register(c100);
-// where crystals of ice come out of the skin, and how thick they are
-float4 IceAt[20] : register(c125);
-// the way of the cut below each of them
-float4 IceAlong[20] : register(c145);
-// how many, strength of the skin, 1 = nothing in it bleeds
+// how many, strength of the skin, 1 = nothing in it bleeds, 0 = a beast, 1 = a person, up to 2 = a person in heavy armour
 float4 BodySet : register(c124);
+// ice and stains as the game itself has painted them. Their mean brightness and size: 0 = not there
+sampler IceMap : register(s14);
+sampler StainMap : register(s15);
+float4 GameMaps : register(c125);
+// light of the sky on a body, for the side that the sun does not reach
+float4 BodySky : register(c126);
 // from the noise in a texture: much shorter than working it out
 float Fleck(float2 p) { return Noises(p).x; }
 float Grain(float2 p) { return Fleck(p) * 0.65 + Fleck(p * 2.3 + 7.7) * 0.35; }
-// one block of flesh, 0 to 1. The same as Chunk in Round.cpp, which takes these blocks out of the body
-float Chunk(float2 q, float seed) {
-  float row = floor(q.y / 2.6), column = floor(q.x / 3.4 + 0.5 * (row - 2 * floor(row / 2)));
-  return frac(52.98 * frac(0.0671 * column * 7 + 0.0584 * row * 11 + seed));
+// The edge of a tear: straight pieces, some long and some short. The same as in Round.cpp, which opens the body along it
+float Tooth(float k, float seed) { float v = frac(k * 0.7548777 + seed * 7.31); return frac(v * v * 37.7); }
+float Jag(float x, float seed) { float k = floor(x / 2.4), f = x / 2.4 - k; return lerp(Tooth(k, seed), Tooth(k + 1, seed), f); }
+// x: 1 = in the middle of the cut, 0 = at its edge, below 0 = outside. y: cm from the edge. l, w: half of its length and width
+float2 Cut(float2 q, float l, float w, float seed, float least) {
+  float a = q.x / l, lens = saturate(1 - a * a), wide = max(w * lens * (0.45 + 0.9 * Jag(q.x, seed + (q.y < 0 ? 0.37 : 0))), least * step(abs(a), 1)), away = abs(q.y) + max(abs(q.x) - l, 0) * 1.5;
+  return float2(1 - away / max(wide, 0.01), away - wide);
 }
-// how deep the wound is here, 0 to 1. q: along and across the cut, in cm
-float Hollow(int kind, float2 q, float size, float rough, float fine) {
-  if (kind == 0) {
-    // a blade: a long gap, pointed at both ends
-    float a = q.x / size, wide = size * 0.27 * saturate(1 - a * a);
-    return saturate(1 - abs(q.y + (rough - 0.5) * size * 0.16) / max(wide * (0.75 + 0.5 * fine), 0.01)) * step(abs(a), 1);
-  }
-  if (kind == 5) {
-    // three claws
-    float gap = size * 0.40, row = clamp(floor(q.y / gap + 0.5), -1, 1), a = (q.x - row * size * 0.12) / (size * (1 - 0.18 * abs(row)));
-    float wide = size * 0.14 * saturate(1 - a * a);
-    return saturate(1 - abs(q.y - row * gap + (rough - 0.5) * size * 0.10) / max(wide * (0.7 + 0.6 * fine), 0.01)) * step(abs(a), 1);
-  }
-  if (kind == 1) return saturate((1 - length(q) / (size * (0.60 + 0.35 * rough))) * 1.5);
-  // a club: the skin has burst in a few places
-  return saturate((rough * 0.6 + fine * 0.4 - 0.50) * 5) * saturate(1.05 - length(q) / (size * 0.60));
-}
+float HalfWide(int kind, float heavy) { return kind == 4 ? (heavy < 0.14 ? 0.35 : 1.9 + 2.2 * heavy) : 0.35 + 4.4 * heavy + 4 * max(heavy - 0.55, 0); }
+// ice of the game, only light and dark of it
+float IceOf(float2 cm, float lod) { return GameMaps.y > 0 ? dot(tex2Dlod(IceMap, float4(cm / 34, 0, lod)).rgb, kLight) / GameMaps.x : 0.65 + 0.7 * Grain(cm * 0.2); }
 float4 PS_Body(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 round_ : TEXCOORD2) : COLOR {
+  light.rgb += BodySky.rgb * (1 + 0.3 * dot(round_, ReliefUp.xyz)) * saturate(1 - dot(light.rgb, kLight) / max(dot(BodySky.rgb, kLight) * 2, 0.001));
   float4 c = ReliefColor(light, uv, p, round_, true, true);
   float3 lit = Golden(light.rgb), px = ddx(p), py = ddy(p), n = normalize(cross(px, py)), v = normalize(p);
   if (dot(n, p) > 0) n = -n;
@@ -1998,7 +1993,7 @@ float4 PS_Body(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD
 
   // Skin is warm, neither grey nor bright red. Light that goes into it comes out red where it is about to end
   float most = max(c.r, max(c.g, c.b)) + 0.001, least = min(c.r, min(c.g, c.b)), rich = (most - least) / most;
-  float skin = BodySet.y * smoothstep(0.16, 0.30, rich) * (1 - smoothstep(0.55, 0.72, rich)) * step(c.b, c.g) * step(c.g, c.r) * smoothstep(0.05, 0.20, most);
+  float bare = smoothstep(0.16, 0.30, rich) * (1 - smoothstep(0.55, 0.72, rich)) * step(c.b, c.g) * step(c.g, c.r), skin = BodySet.y * bare * smoothstep(0.05, 0.20, most);
   float turned = dot(n, ReliefSun.xyz) * ReliefSun.w + dot(n, toLamp) * lamp;
   float edge = exp(-turned * turned * 9) * saturate(ReliefSun.w + lamp);
   c.rgb *= 1 + skin * edge * float3(0.34, 0.06, -0.04);
@@ -2006,139 +2001,195 @@ float4 PS_Body(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD
   float behind = saturate(dot(v, ReliefSun.xyz) * 0.75 + 0.35) * ReliefSun.w * saturate(dot(n, ReliefSun.xyz) + 0.55) + saturate(dot(v, toLamp) * 0.75 + 0.35) * lamp * saturate(dot(n, toLamp) + 0.55);
   c.rgb += lit * (0.10 + 0.55 * c.rgb) * pow(1 - front, 3) * behind * 1.25 * BodySet.y;
 
-  float2 iceAt = 0;
-  float hollow_ = 0, deep = 0, blood = 0, bruise = 0, burnt = 0, raw = 0, ember = 0, ice = 0, fresh = 0, stripes = 0, bone = 0, spot = 0;
-  [unroll] for (int i = 0; i < 8; i++) {
-    float3 d = p - Wound[i * 3].xyz;
-    float size = Wound[i * 3 + 2].w;
-    [branch] if (dot(d, d) < size * size * 9 + 900) {
-      int kind = (int)floor(Wound[i * 3].w);
-      float own = frac(Wound[i * 3].w), seed = own * 61, heavy = floor(Wound[i * 3 + 1].w / 1000) / 100, age = Wound[i * 3 + 1].w - heavy * 100000;
-      float3 out_ = Wound[i * 3 + 1].xyz, along = Wound[i * 3 + 2].xyz, over = cross(out_, along);
-      float2 q = float2(dot(d, along), dot(d, over));
-      float z = dot(d, out_), same = saturate(dot(flat_, out_) * 2.2 + 0.5) * saturate(2 - abs(z) / size);
-      float len = length(q);
-      if (kind == 3 || kind == 6) {
-        // fire: black and cracked in the middle, blisters around it. Lightning: branches that run away from one place
-        float2 k = float2(q.x * 0.8 - q.y * 0.6, q.x * 0.6 + q.y * 0.8);
-        k += (float2(Fleck(k * 0.31 + seed), Fleck(k * 0.31 + seed + 40)) - 0.5) * 5;
-        float a = Grain(k * 0.16 + seed), b = Grain(k * 0.30 + seed), far_ = length(d) / size;
-        float mask = saturate(1.15 - far_ * (0.62 + 0.85 * a));
-        if (kind == 6) { float vein = 1 - abs(Grain(q * 0.22 + seed) * 2 - 1); mask = saturate(0.55 - far_) + smoothstep(0.90, 0.985, vein) * saturate(1.5 - far_) * 0.8; }
-        burnt = max(burnt, smoothstep(0.28, 0.62, mask));
-        raw = max(raw, smoothstep(0.04, 0.30, mask));
-        float crack = smoothstep(0.82, 0.97, 1 - abs(b * 2 - 1));
-        ember = max(ember, crack * smoothstep(0.35, 0.7, mask) * exp(-age * 0.28));
-        spot = max(spot, crack * smoothstep(0.3, 0.6, mask));
-      }
-      else if (kind == 4) {
-        float m = saturate((1.20 - length(d) / size * (0.6 + 0.9 * Grain(q * 0.13 + seed))) * 1.5) * saturate(0.35 + age * 1.5);
-        if (m > ice) { ice = m; iceAt = q + float2(z * 0.6, z * 0.4) + seed; }
-      }
-      else if (kind == 7) {
-        // where a limb was: flesh in rings, the bone in the middle, and blood that runs from it
-        float far_ = length(d) / size, rough = Grain(q * 0.36 + seed), in_ = smoothstep(1.04, 0.84, far_ + (rough - 0.5) * 0.34);
-        if (in_ * 0.72 > deep) {
-          deep = in_ * (0.55 + 0.30 * rough);
-          stripes = Fleck(float2(len * 0.55, atan2(q.y, q.x) * 1.4) + seed);
-          bone = smoothstep(0.27, 0.20, len / size + (rough - 0.5) * 0.08) * in_;
-          fresh = exp(-age * 0.012);
+  {
+    // beasts are skin everywhere, people only where their skin is seen
+    float human = step(0.5, BodySet.w), plate = saturate(BodySet.w - 1) * human;
+    bare = human > 0.5 ? bare : 1;
+    plate *= 1 - bare;
+    // how much of the body one pixel covers, in cm
+    float dot_ = max(length(px), length(py)), lod = max(log2(max(dot_ * 15, 1)), 0);
+    // A: how deep, the lip of the wound, what is still dry, bruise. B: soot, coal, raw skin, embers. C: rime, strokes in the flesh, bone, flash. D: frozen flesh, hole in cloth, ash, dent
+    float4 A = float4(0, 0, 1, 0), B = 0, C = float4(0, 0.5, 0, 0), D = 0;
+    [unroll] for (int i = 0; i < 8; i++) {
+      float3 d = p - Wound[i * 3].xyz;
+      float size = Wound[i * 3 + 2].w;
+      [branch] if (dot(d, d) < size * size * 9 + 1600) {
+        int kind = (int)floor(Wound[i * 3].w);
+        float own = frac(Wound[i * 3].w), seed = own * 61, heavy = floor(Wound[i * 3 + 1].w / 1000) / 100, age = Wound[i * 3 + 1].w - heavy * 100000;
+        float3 out_ = Wound[i * 3 + 1].xyz, along = Wound[i * 3 + 2].xyz, over = cross(out_, along);
+        float2 q = float2(dot(d, along), dot(d, over));
+        float z = dot(d, out_), same = saturate(dot(n, out_) * 2.2 + 0.6) * saturate(2 - abs(z) / (size + 6)), len = length(q);
+        // the edges of stains and burns: large, painted strokes
+        float rough = Grain(q * 0.17 + seed);
+        // l, w: half of the opening. reach: how far it has soaked. t: 1 in the middle of the opening, 0 at its edge
+        float l = size, w = max(HalfWide(kind, heavy), 0.6), reach = 0, t = -1, off = 99, runs = 0, grain = 0.5;
+        if (kind == 3) {
+          // fire: coal in the middle, a broken ring of raw skin, soot that fades away
+          float far_ = length(d) / size + (rough - 0.5) * 0.9;
+          B.y = max(B.y, smoothstep(0.92, 0.55, far_));
+          B.z = max(B.z, smoothstep(1.16, 1.06, far_) * smoothstep(0.86, 0.96, far_) * smoothstep(0.40, 0.60, Fleck(q * 0.16 + seed + 9)) * 0.55);
+          B.x = max(B.x, smoothstep(1.85, 0.95, far_));
+          // in cloth there is a hole now, with ash around it and sore skin below
+          D.y = max(D.y, smoothstep(0.52, 0.36, far_ + (Fleck(q * 0.35 + seed + 3) - 0.5) * 0.7) * step(0.2, heavy));
+          D.z = max(D.z, smoothstep(0.44, 0.62, far_) * smoothstep(1.05, 0.70, far_) * smoothstep(0.45, 0.68, Fleck(q * 0.30 + seed + 31)) * 0.8);
+          D.z = max(D.z, smoothstep(1.02, 0.94, far_) * smoothstep(0.80, 0.90, far_) * smoothstep(0.35, 0.50, Fleck(q * 0.22 + seed + 17)));
+          // some wide cracks
+          float crack = smoothstep(0.70, 0.80, Fleck(q * float2(0.12, 0.62) + seed + 23)) * smoothstep(0.62, 0.35, far_);
+          B.w = max(B.w, crack * exp(-age * 0.45));
         }
-        blood = max(blood, saturate((1.75 - far_ - rough * 0.9) * 2.2));
-      }
-      else {
-        float rough = Grain(q * 0.33 + seed), fine = Fleck(q * 1.6 + seed * 1.7);
-        float h = Hollow(kind, q, size, rough, fine);
-        // looking into it from the side, its floor lies behind its edge
-        float3 look = v / max(-dot(v, out_), 0.4);
-        float2 slide = float2(dot(look, along), dot(look, over)) * h * size * 0.16;
-        // a scratch only opens the skin
-        h = Hollow(kind, q + slide, size, rough, fine) * same * lerp(0.17, 0.85, smoothstep(0.06, 0.50, heavy));
-        // a heavy blow has taken blocks of flesh out, and the bone shows between them
-        float open = kind == 2 ? smoothstep(0.40, 0.80, heavy) : kind == 1 ? 0 : smoothstep(0.20, 0.55, heavy);
-        float wide = size * (0.28 + 0.50 * heavy) * (kind == 2 ? 0.75 : 1), r = length(q * float2(0.80, 1.149)) / wide, piece = Chunk(q, own);
-        float out2 = saturate((1 - r + (piece - 0.5) * 0.6) * 4) * open * same, ribs = 0;
-        if (out2 * 0.62 > h) {
-          h = out2 * (0.40 + 0.42 * piece);
-          // ribs: narrow, side by side, in the middle only
-          float rib = abs(frac((q.x + (rough - 0.5) * 2.2) / 5.2 + own) - 0.5) * 2;
-          ribs = smoothstep(0.46, 0.30, rib) * smoothstep(0.62, 0.40, r + (fine - 0.5) * 0.3) * smoothstep(0.45, 0.60, heavy) * (kind == 2 ? 0.4 : 1) * step(0.25, piece);
-          hollow_ = max(hollow_, out2 * (0.10 + 0.90 * piece));
+        else if (kind == 6) {
+          // lightning: a small burnt place with a pale ring, and a few branches that fade
+          float far_ = len / (4.0 + size * 0.08);
+          float to_ = far_ + (rough - 0.5) * 0.5;
+          B.y = max(B.y, smoothstep(0.85, 0.45, to_) * same);
+          D.z = max(D.z, 0.9 * smoothstep(1.25, 0.95, to_) * smoothstep(0.65, 0.90, to_) * same);
+          [unroll] for (int k = 0; k < 5; k++) {
+            float turn = seed + k * 1.30 + Tooth(k, own) * 0.7, s, co;
+            sincos(turn, s, co);
+            float x = q.x * co + q.y * s, y = q.y * co - q.x * s + (Jag(x * 0.7, own + k * 0.21) - 0.5) * 5, far2 = x / (size * (0.85 + 0.7 * Tooth(k + 7, own)));
+            float line_ = smoothstep(3.6 + dot_, 1.5, abs(y)) * step(0, x) * saturate(1 - far2) * same;
+            B.z = max(B.z, line_); B.y = max(B.y, smoothstep(0.50, 0.85, line_) * 0.75);
+            C.w = max(C.w, line_ * exp(-age * 5));
+          }
         }
-        if (h > deep) {
-          deep = h;
-          stripes = Fleck(float2((q.x + slide.x) * 0.22, (q.y + slide.y) * 2.6) + seed);
-          bone = ribs;
-          fresh = exp(-age * 0.02);
+        else if (kind == 7) {
+          // where a limb was: muscle, one bone that is not in the middle, a dark core, and blood that runs from it
+          float far_ = length(d) / size;
+          t = saturate((1.02 - far_ - (rough - 0.5) * 0.30) * 3) * 0.48;
+          float2 b = q / size - float2(0.16, 0.10);
+          C.z = max(C.z, smoothstep(0.24, 0.19, length(b) + (rough - 0.5) * 0.10) * step(0.4, t));
+          grain = Fleck(float2(len * 0.30, atan2(q.y, q.x) * 1.1) + seed);
+          reach = 9; w = size * 0.7; l = size * 0.8; heavy = 1; off = (far_ - 1) * size; same = 1;
         }
-        if (kind == 2) bruise = max(bruise, saturate(1.15 - len / size * (0.75 + 0.5 * rough)) * same * saturate(0.4 + age * 0.4));
-        // blood around it, and what has run down since then
-        float near = kind == 1 ? len / (size * 1.5) : length(q * float2(0.80, kind == 5 ? 1.1 : 1.9)) / size;
-        float smear = saturate((1.30 - near - rough * 0.85) * 2.6) * same * (kind == 2 ? 0.55 : 1);
-        float down = -dot(d, ReliefUp.xyz);
+        else if (kind == 2) {
+          // a club: the shape is dented, the skin is bruised, and it splits like a star if the blow was heavy
+          A.w = max(A.w, saturate(1.6 - len / size * (0.75 + 0.7 * rough)) * same * saturate(0.35 + 0.4 * age) * (0.45 + 0.55 * saturate(heavy * 2)));
+          float star = smoothstep(0.14, 0.34, heavy) * (2.6 + 5.5 * heavy);
+          [unroll] for (int k = 0; k < 3; k++) {
+            float s, co;
+            sincos(seed + k * 2.1 + Tooth(k, own) * 0.9, s, co);
+            float x = q.x * co + q.y * s, y = q.y * co - q.x * s;
+            float2 one = Cut(float2(x - star * 0.45, y), max(star * (0.6 + 0.5 * Tooth(k + 3, own)), 0.01), star * 0.26, own + k * 0.3, 0);
+            if (star > 0.5 && one.x > t) { t = one.x; off = one.y; }
+          }
+          // the wall of the dent that looks away from the light is darker
+          float r2 = len * len / (size * size * 1.3);
+          float3 toward = ReliefSun.xyz * ReliefSun.w + ReliefUp.xyz * 0.6;
+          D.w += saturate(1 - r2) * sqrt(saturate(r2)) * 2.6 * clamp(0.25 + dot(d, toward) / max(len, 1), -1, 1) * saturate(0.35 + heavy) * same;
+          l = star; w = star * 0.3; reach = star * 0.75;
+          grain = Fleck(q * float2(0.25, 0.8) + seed);
+        }
+        else if (kind == 1) { t = 1 - len / (0.7 + 0.8 * heavy) - (rough - 0.5) * 0.4; off = len - 1.2; l = w = 1; reach = 2.5 + 5 * heavy; }
+        else if (kind == 5) {
+          // four claws beside each other: each starts deep and runs out, and no two are alike
+          float gap = clamp(size * 0.27, 2.6, 5), row = clamp(floor(q.y / gap + 0.5), -1, 2), r = Tooth(row + 5, own), s = q.x / (size * (0.75 + 0.4 * r)) + 0.12 * row + 0.1;
+          float w2 = (0.35 + 1.15 * heavy) * (0.7 + 0.6 * r) * smoothstep(-1, -0.72, s) * saturate(1 - s) * (0.55 + 0.8 * Jag(q.x, own + row * 0.21)), y = abs(q.y - row * gap - (r - 0.5) * 1.2);
+          w2 = max(w2, dot_ * 0.5 * step(abs(s), 0.9));
+          t = 1 - y / max(w2, 0.01); off = y - w2; reach = 1.2 + 4 * heavy; w = gap * 1.6;
+          grain = Fleck(float2(q.x * 0.10, q.y * 0.9) + seed);
+        }
+        else {
+          // a blade, or ice that has burst the skin
+          if (kind == 4) l = clamp(size * 0.42, 5, 17);
+          float2 one = Cut(q, l, w, own, dot_ * 0.5);
+          t = one.x; off = one.y; reach = kind == 4 ? 1.5 + 4 * heavy : 2 + 7 * heavy;
+          grain = Fleck(float2(q.x * 0.10, q.y * 0.9) + seed);
+          if (kind == 4) {
+            float cold = saturate((1.25 - length(d) / size * (0.6 + 0.9 * rough)) * 1.6) * saturate(0.35 + age * 1.5);
+            C.x = max(C.x, cold);
+            // a band of torn flesh all around the split
+            D.x = max(D.x, smoothstep(4.2, 1.6, off + (rough - 0.5) * 4) * step(0.14, heavy) * same);
+          }
+        }
+        if (kind != 3 && kind != 6) {
+          float down = -dot(d, ReliefUp.xyz);
         float3 level = normalize(cross(out_, ReliefUp.xyz) + 0.0001);
-        float aside = dot(d, level), reach = size * (0.6 + 2.0 * saturate(age * 0.22)) * (0.35 + 1.1 * Fleck(float2(aside * 0.7 + seed, 3.1)));
-        float run = smoothstep(0.50, 0.66, Fleck(float2(aside * 0.62 + seed * 3, down * 0.035))) * smoothstep(size * 0.85, size * 0.6, abs(aside)) * step(0, down) * smoothstep(reach, reach * 0.8, down) * saturate(1.6 - abs(z) / (size * 1.4));
-        blood = max(blood, max(smear, run * (kind == 2 ? 0 : 0.92)) * lerp(0.35, 1, smoothstep(0.05, 0.40, heavy)));
+        float aside = dot(d, level);
+        float painted = GameMaps.z > 0 ? saturate(tex2Dlod(StainMap, float4(aside / 62 + own * 3, 0.62 - down / 62, 0, lod)).a * 1.5) : rough;
+          t = min(t, 1) * same;
+          // light blows open little, plate keeps most of them out
+          float h = saturate(t * 1.9) * lerp(0.42, 1, smoothstep(0.08, 0.55, heavy));
+          if (h > A.x) { A.x = h; C.y = grain; }
+          A.y = max(A.y, smoothstep(0.95 + dot_, 0.30, abs(off - 0.45)) * (0.35 + 0.65 * smoothstep(0.25, 0.5, Fleck(q * 0.3 + seed + 5))) * (kind == 4 ? smoothstep(0.36, 0.48, Fleck(q * 0.21 + seed + 13)) : 1) * same * saturate(heavy * 2.5) * step(-0.8, off) * (kind == 7 ? 0.4 : q.y > 0 || kind == 4 ? 1 : 0.45));
+          // what has soaked in: more of it below than above
+          float near = length(float2(max(abs(q.x) - l * 0.75, 0) / (reach + 1.5), max(abs(q.y) - w * 0.6, 0) / (reach + 0.6))) * lerp(1.10, 0.62, smoothstep(-6, 8, down));
+          float soak = saturate((1.05 - near + (painted - 0.5) * 0.75 + (rough - 0.5) * 0.7) * 2.2) * same;
+          // only where it was hit, not on the arm that hangs in front of it. Close to the opening the opening counts
+          soak *= smoothstep(size * 0.55 + 7, size * 0.30 + 3, abs(z)) * lerp(0.72, 1, smoothstep(0, 2.5, off)) * (kind == 5 ? 0.85 : 1) * lerp(1, 0.62, smoothstep(2.5, 5, off));
+          // and what has run down since: each at its own pace, some wide and some narrow. Ice stops it
+          float lane = Fleck(float2(aside * 0.40 + seed * 3, 0.7)), run = smoothstep(0.59, 0.70, lane + 0.05 * Fleck(float2(aside * 0.4, down * 0.12))) * smoothstep(l * 1.05 + 2, l * 0.35, abs(aside)) * smoothstep(-1, 3, down);
+          float way_ = (4 + 44 * heavy) * saturate(0.25 + age * 0.2) * saturate(lane * 4.5 - 2.5) * (kind == 4 ? 0.35 : kind == 2 ? 0.3 : 1);
+          run *= smoothstep(way_, way_ * 0.75, down) * saturate(1.8 - abs(z) / (size + 4));
+          float much = max(soak, run * 0.9) * lerp(0.55, 1, smoothstep(0.05, 0.35, heavy)) * (kind == 2 ? 0.7 : 1);
+          runs = much;
+          // several stains become one
+          A.z *= 1 - runs * lerp(1, 0.85, saturate(age / 60));
+        }
       }
     }
-  }
-  // the ice has split the skin from below: a cut below each block, pointed at both ends
-  float torn = 0, chill = 0;
-  [branch] if (BodySet.w > 0.5) {
-    float rough = Grain(iceAt * 0.8);
-    [unroll] for (int j = 0; j < 20; j++) {
-      float3 d = p - IceAt[j].xyz;
-      float thick = max(IceAt[j].w, 0.01), far_ = dot(d, d), x = dot(d, IceAlong[j].xyz), a = x / (thick * (2.5 + 0.6 * rough));
-      float across = sqrt(max(far_ - x * x, 0)) / (thick * 1.25 * saturate(1 - a * a) + 0.01);
-      torn = max(torn, saturate((1.25 - across - (rough - 0.5) * 0.5) * 3) * step(abs(a), 1));
-      chill = max(chill, saturate(1.2 - sqrt(far_) / thick * 0.24));
+    // the bottom of a deep cut shows bone in places
+    C.z = max(C.z, smoothstep(0.93, 0.99, A.x) * smoothstep(0.56, 0.66, C.y) * (1 - D.x));
+    float soaked = 1 - A.z;
+    // the slope of the hollow, from its neighbours on the screen
+    float hx = ddx(A.x), hy = ddy(A.x);
+    float3 a_ = cross(py, flat_), b_ = cross(flat_, px);
+    float det = dot(px, a_);
+    det = abs(det) < 1e-6 ? 1e-6 : det;
+    float3 bent = normalize(n + clamp((a_ * hx + b_ * hy) / det, -0.6, 0.6) * 1.6);
+    float shade = saturate(0.66 + 0.35 * (dot(bent, ReliefUp.xyz) - dot(n, ReliefUp.xyz)) + 0.45 * (dot(bent, ReliefSun.xyz) - dot(n, ReliefSun.xyz)) * ReliefSun.w + 0.45 * (dot(bent, toLamp) - dot(n, toLamp)) * lamp);
+    float wet = pow(saturate(dot(bent, normalize(ReliefSun.xyz - v))), 26) * ReliefSun.w + pow(saturate(dot(bent, normalize(toLamp - v))), 22) * lamp;
+    float grey = dot(c.rgb, kLight);
+    // how light the picture of the body is here without its light: the flesh keeps to that, or it would glow on dark fur
+    float3 level_ = lit * lerp(0.72, 1, saturate(grey / max(dot(lit, kLight), 0.02) * 3.2));
+    [branch] if (BodySet.z > 0.5) {
+      // stone, bones and ghosts: it only breaks
+      c.rgb *= lerp(1, 0.30, smoothstep(0.02, 0.6, A.x)) * (1 + 0.25 * A.y) * (1 - 0.25 * A.w);
     }
-    if (torn * 0.62 > deep) { deep = torn * 0.62; stripes = rough; bone = 0; fresh = 0.75; }
-    blood = max(blood, saturate(torn * 1.6));
-  }
-  // the slope of the hollow, from its neighbours on the screen
-  float hx = ddx(deep), hy = ddy(deep);
-  float3 a_ = cross(py, flat_), b_ = cross(flat_, px);
-  float det = dot(px, a_);
-  det = abs(det) < 1e-6 ? 1e-6 : det;
-  float3 slope = (a_ * hx + b_ * hy) / det;
-  float3 bent = normalize(n + slope * 2.6);
-  float shade = saturate(0.62 + 0.5 * (dot(bent, ReliefSun.xyz) - dot(n, ReliefSun.xyz)) * ReliefSun.w + 0.5 * (dot(bent, toLamp) - dot(n, toLamp)) * lamp + 0.38 * (dot(bent, -v) - 0.3));
-  float wet = pow(saturate(dot(bent, normalize(ReliefSun.xyz - v))), 40) * ReliefSun.w + pow(saturate(dot(bent, normalize(toLamp - v))), 32) * lamp * 1.4 + pow(saturate(dot(bent, -v)), 60) * 0.10;
-
-  float grey = dot(c.rgb, kLight);
-  [branch] if (BodySet.z > 0.5) {
-    // stone, bones and ghosts: it only breaks
-    c.rgb = lerp(c.rgb, c.rgb * 0.30, smoothstep(0.02, 0.45, deep));
-    c.rgb *= 1 - 0.25 * bruise;
-    blood = 0;
-  }
-  else {
-    c.rgb = lerp(c.rgb, lerp(grey * float3(0.62, 0.42, 0.62), c.rgb * float3(0.72, 0.42, 0.50), 0.5), bruise * 0.75);
-    float3 stain = lerp(float3(0.13, 0.035, 0.022), float3(0.34, 0.012, 0.010), fresh);
-    c.rgb = lerp(c.rgb, stain * lit * shade * 1.5 + lit * wet * 0.55 * blood * (0.3 + 0.7 * fresh), saturate(blood * 0.92));
-    // the lips of the wound, the flesh and what is below it
-    float lips = smoothstep(0.01, 0.10, deep), flesh = smoothstep(0.14, 0.34, deep);
-    c.rgb = lerp(c.rgb, float3(0.74, 0.34, 0.24) * lit * shade * 1.25, lips);
-    float3 meat = lerp(float3(0.62, 0.085, 0.060), float3(0.34, 0.022, 0.018), saturate(deep * 1.15)) * (0.62 + 0.76 * stripes);
-    meat = lerp(meat, float3(0.62, 0.50, 0.34) * (0.55 + 0.55 * stripes), bone * 0.85);
-    // the hole is a real one: light falls on the sides of its blocks, and little of it gets down
-    float form = saturate(0.5 + 0.5 * dot(flat_, normalize(ReliefUp.xyz + ReliefSun.xyz * ReliefSun.w * 0.8 - v * 0.15)));
-    meat *= lerp(1, (0.22 + 1.75 * form * form) * (1.15 - 0.62 * hollow_), saturate(hollow_ * 6));
-    c.rgb = lerp(c.rgb, meat * lit * shade * 1.45 + lit * wet * (0.35 + 0.65 * fresh), flesh);
-  }
-  // burns
-  float3 sore = lerp(float3(0.62, 0.20, 0.13), float3(0.34, 0.07, 0.04), spot) * lit * (0.7 + 0.5 * front);
-  c.rgb = lerp(c.rgb, BodySet.z > 0.5 ? c.rgb * 0.5 : sore, raw * 0.80);
-  c.rgb = lerp(c.rgb, lerp(float3(0.055, 0.047, 0.043), float3(0.23, 0.035, 0.02), spot * 0.8) * lit * (0.75 + 0.6 * front), burnt);
-  c.rgb += float3(1.0, 0.33, 0.05) * ember * 1.3;
-  // Frost: the skin gets pale and cold, with fine rime near the crystals. The crystals themselves are PS_Crystal
-  [branch] if (ice > 0.01) {
-    float a = Grain(iceAt * 0.55), b = Fleck(iceAt * 3.1), rime = smoothstep(0.42, 0.95, chill * 0.75 + a * 0.45 + b * 0.22) * saturate(ice * 2), pale = saturate(ice * 1.4) * (0.35 + 0.65 * chill);
-    float now_ = dot(c.rgb, kLight), glint = smoothstep(0.72, 0.92, b) * (pow(saturate(dot(n, normalize(ReliefSun.xyz - v))), 12) * ReliefSun.w + pow(saturate(dot(n, normalize(toLamp - v))), 10) * lamp);
-    c.rgb = lerp(c.rgb, now_ * float3(0.84, 0.96, 1.08), pale * 0.50 * (1 - torn));
-    c.rgb = lerp(c.rgb, float3(0.74, 0.81, 0.86) * lit * (0.62 + 0.45 * front) + lit * glint, rime * 0.60 * (1 - torn));
+    else {
+      float cloth = (1 - bare);
+      float wall = 1 - 0.68 * saturate(D.w) + 0.35 * saturate(-D.w);
+      c.rgb *= wall;
+      grey *= wall;
+      c.rgb = lerp(c.rgb, lerp(grey, c.rgb, 0.7) * lerp(float3(0.62, 0.46, 0.57), float3(0.50, 0.46, 0.44), cloth), A.w * (1 - plate));
+      soaked *= 1 - plate * 0.75;
+      // white fur full of blood is not bright red
+      float full = grey / (1 + 1.1 * grey / max(dot(lit, kLight), 0.05));
+      c.rgb = lerp(c.rgb, lerp(full, c.rgb * full / max(grey, 0.001), 0.30) * lerp(float3(0.54, 0.13, 0.11), float3(0.50, 0.16, 0.135), cloth) + level_ * float3(0.090, 0.005, 0.004) * (0.25 + 1.6 * saturate(grey / max(dot(lit, kLight), 0.02) * 1.6)) * smoothstep(0.55, 0.95, soaked) + lit * wet * 0.05, soaked * 0.94);
+      // the edge: skin that was pulled up, cloth that is frayed, a bright scratch in metal
+      float3 torn = lerp(lerp(float3(0.40, 0.21, 0.15) * level_, grey * float3(1.25, 0.95, 0.80), human > 0.5 ? 0.25 : 0.55), grey * 0.9, cloth);
+      c.rgb = lerp(c.rgb, lerp(torn, grey * 1.7 + lit * 0.05, plate), A.y * lerp(0.85, 0.6, cloth));
+      // muscle in strokes along the cut, and black red at the bottom. Below cloth it begins deeper, below plate hardly ever
+      float open_ = smoothstep(lerp(0.02, 0.10, cloth) + plate * 0.55, lerp(0.22, 0.34, cloth) + plate * 0.60, A.x), bottom = smoothstep(0.45, 1.0, A.x);
+      float3 meat = lerp(float3(0.52, 0.085, 0.062), float3(0.115, 0.014, 0.012), bottom) * (0.50 + 1.05 * C.y);
+      meat = lerp(meat, float3(0.030, 0.012, 0.010), cloth * (1 - D.x) * (1 - smoothstep(0.22, 0.42, A.x)));
+      meat = lerp(meat, float3(0.52, 0.33, 0.20) * (0.7 + 0.5 * C.y), smoothstep(0.62, 0.36, A.x) * 0.75 * (1 - D.x) * step(human * cloth, 0.5));
+      meat = lerp(meat, float3(0.56, 0.34, 0.22) * (0.6 + 0.5 * C.y), C.z * 0.9);
+      c.rgb = lerp(c.rgb, meat * level_ * (0.45 + shade) + lit * wet * 0.10 * (1 - bottom), open_);
+    }
+    // burns: mostly dark. Skin gets raw, cloth only gets holes
+    // blood in the sun is bright, but it does not glow
+    c.rgb /= lerp(1, max(c.r / max(dot(lit, kLight) * 0.40, 0.03), 1), saturate(A.x + 1 - A.z));
+    c.rgb = lerp(c.rgb, grey * float3(0.44, 0.41, 0.39), B.x * 0.60);
+    c.rgb = lerp(c.rgb, lerp(grey, c.rgb, 0.5) * float3(0.70, 0.30, 0.25) + level_ * float3(0.260, 0.045, 0.026), B.z * 0.85 * (1 - 0.6 * human) * bare * (BodySet.z > 0.5 ? 0 : 1));
+    c.rgb = lerp(c.rgb, grey * 0.36 + lit * 0.014, B.y * 0.93);
+    c.rgb = lerp(c.rgb, float3(0.115, 0.088, 0.078) * level_ * (0.45 + 0.7 * D.y), D.y * smoothstep(0.16, 0.30, rich) * (1 - plate) * human * 0.75);
+    c.rgb = lerp(c.rgb, grey * 0.55 + level_ * 0.085, D.z * 0.6);
+    c.rgb += float3(1.0, 0.30, 0.04) * B.w * 0.9 + lerp(float3(0.20, 0.42, 0.80), float3(0.90, 0.97, 1.0), C.w * C.w) * C.w * (0.35 + 1.1 * step(0.5, frac(sin(floor(Above.w * 14)) * 43.7)));
+    // Frost: everything near it is pale and stiff, the blood too. The ice of the game lies over it, thick near the split
+    [branch] if (C.x > 0.01) {
+      float2 cm = float2(dot(p, Wound[2].xyz), dot(p, cross(Wound[1].xyz, Wound[2].xyz)));
+      float3 k = p - Wound[0].xyz;
+      cm = float2(dot(k, Wound[2].xyz), dot(k, cross(Wound[1].xyz, Wound[2].xyz)));
+      float t = IceOf(cm, lod), now_ = dot(c.rgb, kLight), strokes = saturate(now_ / max(dot(lit, kLight), 0.02) * 2.2);
+      float cover = saturate(C.x * (0.50 + 0.35 * t + 0.35 * strokes)) * (1 - 0.55 * saturate(soaked * 1.2)) * (1 - 0.8 * saturate(A.x * 2));
+      c.rgb = lerp(c.rgb, now_ * float3(0.93, 0.97, 1.02), C.x * 0.65);
+      // the light of the game's own ice
+      c.rgb = lerp(c.rgb, (now_ * 0.75 + 0.22 * lit) * float3(0.87, 0.93, 0.98) * (0.35 + 0.65 * t), cover * 0.62);
+      // the torn flesh is frozen as well: dark, dull and red brown, never black
+      c.rgb = lerp(c.rgb, lerp(float3(0.235, 0.072, 0.072), float3(0.17, 0.048, 0.054), saturate(A.x * 1.5)) * lerp(level_, lit, 0.4) * (0.45 + 0.6 * C.y + 0.35 * strokes), D.x * 0.88);
+      // the tips of the torn skin are white
+      c.rgb = lerp(c.rgb, float3(0.33, 0.36, 0.39) * lit * (0.6 + 0.4 * t), A.y * D.x * 0.5);
+    }
   }
   c.rgb = lerp(saturate(c.rgb), FogColor.rgb, FogColor.a * FogKept(FogRange.z > 0.5 ? length(p) : p.z, FogRange.x, FogRange.y));
   return c;
@@ -2147,33 +2198,35 @@ float4 PS_Body(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD
 // a limb that was cut off
 float4 PS_Piece(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 round_ : TEXCOORD2, float4 more : TEXCOORD3) : COLOR {
   float4 c = ReliefColor(light, uv, p, round_, true, true);
-  float3 n = normalize(round_), v = normalize(p);
-  float rough = Noises(uv * 9).x, flesh = smoothstep(0.10, 0.24, more.w + (rough - 0.5) * 0.18), bone = smoothstep(0.72, 0.80, more.w);
-  float3 meat = lerp(float3(0.52, 0.055, 0.045), float3(0.22, 0.012, 0.012), rough) * (0.7 + 0.6 * Noises(float2(more.w * 6, uv.x * 20)).x);
-  meat = lerp(meat, float3(0.78, 0.68, 0.50), bone) * light.rgb * 1.3 + light.rgb * pow(saturate(dot(n, normalize(ReliefSun.xyz - v))), 30) * ReliefSun.w * 0.5;
-  c.rgb = lerp(c.rgb, float3(0.26, 0.012, 0.010) * light.rgb, saturate(smoothstep(0.0, 0.10, more.w) + 0.5 * smoothstep(0.62, 0.72, rough)) * 0.8);
+  float rough = Noises(uv * 5).x, flesh = smoothstep(0.14, 0.30, more.w + (rough - 0.5) * 0.24), bone = smoothstep(0.74, 0.82, more.w + (rough - 0.5) * 0.10);
+  float3 meat = lerp(float3(0.255, 0.050, 0.038), float3(0.060, 0.010, 0.010), smoothstep(0.35, 0.72, more.w)) * (0.6 + 0.8 * Noises(float2(more.w * 3, uv.x * 9)).x);
+  meat = lerp(meat, float3(0.40, 0.33, 0.23), bone) * light.rgb;
+  float grey = dot(c.rgb, kLight);
+  c.rgb = lerp(c.rgb, lerp(grey, c.rgb, 0.4) * float3(0.66, 0.17, 0.14), saturate(smoothstep(0.0, 0.12, more.w) + 0.6 * smoothstep(0.60, 0.74, rough)) * 0.9);
   return float4(lerp(c.rgb, meat, flesh), 1);
 }
 
-// Ice that grows out of a frozen body. uv: across one side, from the root to the tip. more.w: its random number
+// Broken slabs of ice that stick in a frozen wound. uv: cm around it and above the skin. more.w: its random number. light.a: how light the body is
 float4 PS_Crystal(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 round_ : TEXCOORD2, float4 more : TEXCOORD3) : COLOR {
   float3 v = normalize(p), n = normalize(round_);
   if (dot(n, v) > 0) n = -n;
-  float seed = more.w * 37, front = saturate(-dot(n, v)), rim = pow(1 - front, 3);
-  // Painted like the stones of the game: large soft spots, each side in its own tone, worn edges
-  float2 in_ = uv * float2(1.1, 1.5) + seed, bend = refract(v, n, 0.76).xy;
-  float spot = Grain(in_ + bend * 0.35), side = min(uv.x, 1 - uv.x), tone = frac(dot(ToWorld(n), float3(3.1, 5.7, 2.3)) + seed);
-  float blood = saturate((0.52 - uv.y + (spot - 0.5) * 1.3) * 3);
-  float3 c = lerp(float3(0.27, 0.38, 0.46), float3(0.60, 0.71, 0.76), saturate(spot * 1.25 - 0.1)) * (0.80 + 0.36 * tone);
-  c = lerp(c, float3(0.27, 0.025, 0.028) * (0.6 + 0.8 * spot), blood * 0.88);
-  float worn = smoothstep(0.13, 0.02, side + (spot - 0.5) * 0.10) * smoothstep(0.1, 0.5, uv.y);
-  c = lerp(c, float3(0.74, 0.82, 0.85), worn * 0.55);
+  // the shaft of an arrow and its feathers. uv.x > 1: a feather
+  [branch] if (more.w > 0.99) {
+    float3 wood = uv.x > 1 ? float3(0.46, 0.43, 0.38) * (0.75 + 0.25 * step(0.5, frac(uv.y * 0.9))) : float3(0.30, 0.20, 0.115) * (0.8 + 0.4 * Noises(float2(uv.x * 3, uv.y * 0.12)).x);
+    wood = lerp(wood, float3(0.17, 0.02, 0.016), saturate(2.5 - uv.y) * 0.8);
+    return float4(saturate(wood * light.rgb * (0.95 + 0.25 * dot(n, ReliefUp.xyz) + 0.3 * saturate(dot(n, ReliefSun.xyz)) * ReliefSun.w)), 1);
+  }
+  float dot_ = max(length(ddx(p)), length(ddy(p))), t = IceOf(uv * float2(5, 1) + more.w * 90, max(log2(max(dot_ * 15, 1)), 1.5)), spot = Grain(uv * float2(0.8, 0.16) + more.w * 37), side = min(frac(uv.x), 1 - frac(uv.x));
+  float3 c = lerp(float3(0.44, 0.52, 0.62), float3(0.74, 0.84, 0.96), saturate((t - 1) * 1.3 + 0.45 + (spot - 0.5) * 0.8));
+  // worn, pale edges between the planes
+  c = lerp(c, float3(0.72, 0.79, 0.82), smoothstep(0.20, 0.0, side + (spot - 0.5) * 0.25) * 0.35);
+  // blood has frozen into the foot of it
+  c = lerp(c, c * float3(0.62, 0.24, 0.23), saturate((1.3 - uv.y + (spot - 0.5) * 1.6) * 0.8) * 0.8);
   float sun = saturate(dot(n, ReliefSun.xyz)) * ReliefSun.w;
-  c *= light.rgb * (0.62 + 0.38 * dot(n, ReliefUp.xyz) + 0.85 * sun);
-  float3 back = reflect(v, n);
-  float shine = pow(saturate(dot(back, ReliefSun.xyz)), 22) * ReliefSun.w;
-  c += light.rgb * (rim * 0.16 + shine * 0.55);
-  return float4(saturate(c), saturate(0.80 + 0.2 * (rim + blood + worn + shine)));
+  c *= light.rgb * (1.0 + 0.20 * dot(n, ReliefUp.xyz) + 0.22 * sun);
+  c += light.rgb * (pow(1 - saturate(-dot(n, v)), 3) * 0.05 + pow(saturate(dot(reflect(v, n), ReliefSun.xyz)), 14) * ReliefSun.w * 0.14 * saturate(t));
+  // it has no edge where it goes into the body: rime and frozen blood hide that
+  return float4(saturate(c), 0.95 * smoothstep(-0.3, 1.5, uv.y + (Fleck(p.xy * 0.55) - 0.5) * 1.8));
 }
 
 #ifdef VERTEX

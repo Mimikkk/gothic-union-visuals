@@ -139,35 +139,46 @@ static void Finer() {
 
 // ---------------------------------------------------------------- wounds change the shape
 // Near a wound the triangles are cut again until they are about a centimetre long. Whether an edge is cut depends on nothing but its two ends, so both
-// triangles beside it do the same and no gap opens. Then pieces are taken out, in blocks. PS_Body colors the same blocks: see Chunk there
+// triangles beside it do the same and no gap opens. Then pieces are taken out, in blocks. PS_Body colors the same shapes: see Cut there
 static float g_wounds[64][4];
 static int g_woundCount = 0;
 void Round_Wounds(int count, const float (*rows)[4]) { g_woundCount = std::max(count, 0); if (count > 0) memcpy(g_wounds, rows, sizeof(g_wounds)); }
+bool Round_Torn() { return g_woundCount > 0; }
 static float Frac(float v) { return v - floorf(v); }
 static float Soft(float a, float b, float v) { v = std::clamp((v - a) / (b - a), 0.0f, 1.0f); return v * v * (3 - 2 * v); }
-static float Chunk(float x, float y, float seed) {
-  const float row = floorf(y / 2.6f), column = floorf(x / 3.4f + 0.5f * (row - 2 * floorf(row / 2)));
-  return Frac(52.98f * Frac(0.0671f * column * 7 + 0.0584f * row * 11 + seed));
-}
-// how far the skin goes in, in cm. x, y: along and across the cut
+// The edge of a tear: straight pieces, some long and some short. The same as in Shader.hlsl
+static float Tooth(float k, float seed) { const float v = Frac(k * 0.7548777f + seed * 7.31f); return Frac(v * v * 37.7f); }
+static float Jag(float x, float seed) { const float k = floorf(x / 2.4f), f = x / 2.4f - k; return Tooth(k, seed) * (1 - f) + Tooth(k + 1, seed) * f; }
+static float HalfWide(int kind, float heavy) { return kind == 4 ? (heavy < 0.14f ? 0.35f : 1.9f + 2.2f * heavy) : 0.35f + 4.4f * heavy + 4 * std::max(heavy - 0.55f, 0.0f); }
+// How far the skin goes in, in cm. x, y: along and across the cut. A blade opens a narrow furrow with edges that stand up, a club presses a soft dent
 static float Pit(int kind, float x, float y, float size, float heavy, float seed) {
-  const float a = x / size, lens = std::max(1 - a * a, 0.0f);
-  float d = 0;
-  if (kind == 0) { const float w = std::max(size * (0.09f + 0.15f * heavy), 1.2f) * (0.3f + 0.7f * lens); d = lens * std::max(1 - fabsf(y) / w, 0.0f) * std::min(size * (0.05f + 0.20f * heavy), 4.5f); }
-  else if (kind == 1) { const float r = sqrtf(x * x + y * y) / (size * 0.75f); d = std::max(1 - r, 0.0f) * size * 0.30f; }
-  else if (kind == 2) { const float r2 = (x * x + y * y) / (size * size * 1.45f); d = r2 < 1 ? (1 - r2) * (1 - r2) * size * (0.06f + 0.42f * heavy) : 0; }
-  else if (kind == 5) { const float gap = size * 0.40f, row = std::clamp(floorf(y / gap + 0.5f), -1.0f, 1.0f); d = lens * std::max(1 - fabsf(y - row * gap) / std::max(size * 0.13f, 1.0f), 0.0f) * std::min(size * (0.05f + 0.16f * heavy), 3.5f); }
-  else return 0;
-  // a heavy blow takes the flesh out
-  const float open = Soft(kind == 2 ? 0.40f : 0.20f, kind == 2 ? 0.80f : 0.55f, heavy);
-  if (open > 0 && kind != 1) {
-    const float wide = size * (0.28f + 0.50f * heavy) * (kind == 2 ? 0.75f : 1), r = sqrtf(x * x * 0.64f + y * y * 1.32f) / wide, c = Chunk(x, y, seed);
-    const float in = std::clamp((1 - r + (c - 0.5f) * 0.6f) * 4, 0.0f, 1.0f), lip = (r - 1.2f) / 0.24f;
-    d = std::max(d, in * open * std::min(wide * (0.24f + 0.52f * c), 9.0f)) - (1 - in) * expf(-lip * lip) * wide * 0.16f * open;
+  if (kind == 2) { const float r2 = (x * x + y * y) / (size * size * 1.3f); return r2 < 1.7f ? Soft(1, 0.05f, r2) * std::min(1.0f + 26.0f * heavy, size * 0.55f) - Soft(0.7f, 1.15f, r2) * Soft(1.7f, 1.15f, r2) * (0.2f + 1.2f * heavy) : 0; }
+  if (kind == 1) { const float r = sqrtf(x * x + y * y) / (1.2f + 0.8f * heavy); return std::max(1 - r, 0.0f) * (0.8f + 1.6f * heavy); }
+  float lens, wide, away, most, flap = 0;
+  if (kind == 5) {
+    const float gap = std::clamp(size * 0.27f, 2.6f, 5.0f), row = std::clamp(floorf(y / gap + 0.5f), -1.0f, 2.0f), r = Tooth(row + 5, seed), s = x / (size * (0.75f + 0.4f * r)) + 0.12f * row + 0.1f;
+    lens = Soft(-1, -0.72f, s) * std::clamp(1 - s, 0.0f, 1.0f);
+    wide = std::max((0.35f + 1.15f * heavy) * (0.7f + 0.6f * r), 1.1f) * lens * (0.55f + 0.8f * Jag(x, seed + row * 0.21f));
+    away = fabsf(y - row * gap - (r - 0.5f) * 1.2f);
+    most = 0.4f + 5.5f * heavy; flap = 0.3f + 1.1f * heavy;
   }
-  return d;
+  else {
+    const float l = kind == 4 ? std::clamp(size * 0.42f, 5.0f, 17.0f) : size, a = x / l, side = y < 0 ? seed + 0.37f : seed;
+    lens = std::max(1 - a * a, 0.0f);
+    wide = std::max(HalfWide(kind, heavy), 1.1f) * lens * (0.45f + 0.9f * Jag(x, side));
+    away = fabsf(y);
+    most = kind == 4 ? (heavy < 0.14f ? 0.3f : 1.8f + 1.5f * heavy) : 0.4f + 7.5f * heavy + 6 * std::max(heavy - 0.55f, 0.0f);
+    // one lip of a cut stands up, both of those that ice has burst, in pieces
+    flap = (kind == 4 ? (heavy < 0.14f ? 0.2f : 2.3f + 3.2f * heavy) : (0.2f + 2.6f * heavy) * (y > 0 ? 1.0f : 0.35f)) * (kind == 4 ? 0.05f + 1.4f * Jag(x * 0.7f, side + 0.11f) : 0.25f + 1.1f * Jag(x * 0.8f, side + 0.11f));
+  }
+  if (lens <= 0) return 0;
+  // steep walls and a floor, not a funnel
+  const float in = Soft(0, 0.75f, 1 - away / std::max(wide, 0.05f)) * most * sqrtf(lens), out = (away - wide - 0.7f) / 1.1f;
+  return in - (away > wide ? expf(-out * out) * flap * sqrtf(lens) : 0);
 }
-struct Hole { float at[3], out[3], along[3], over[3], size, heavy, seed, reach, shake; int kind; };
+struct Hole { float at[3], out[3], along[3], over[3], size, heavy, seed, reach, shake, cap; int kind; };
+// a thin limb cannot be cut deeper than it is thick
+static float Capped(float in, float cap) { return in > 0 && cap > 0 ? cap * (1 - expf(-in / cap)) : in; }
 static void Tear(IDirect3DDevice9* device) {
   D3DMATRIX w, v;
   device->GetTransform(D3DTS_WORLD, &w);
@@ -180,19 +191,13 @@ static void Tear(IDirect3DDevice9* device) {
     const float (*o)[4] = g_wounds + i * 3;
     Hole h{};
     h.kind = (int)floorf(o[0][3]);
-    if (h.kind == 3 || h.kind == 4 || h.kind == 6 || h.kind == 7) continue;
+    if (h.kind == 3 || h.kind == 6 || h.kind == 7) continue;
     memcpy(h.at, o[0], 12); memcpy(h.out, o[1], 12); memcpy(h.along, o[2], 12);
+    h.cap = g_wounds[30 + i / 4][i % 4];
     h.size = o[2][3]; h.seed = Frac(o[0][3]); h.heavy = floorf(o[1][3] / 1000) / 100;
     const float age = o[1][3] - 1000 * floorf(o[1][3] / 1000);
     h.shake = 1 + 0.9f * expf(-age * 6.5f) * cosf(age * 27);
-    h.reach = h.size * 1.35f;
-    holes.push_back(h);
-  }
-  // where ice has split the skin
-  for (int i = 24; i < 44; i++) if (g_wounds[i][3] > 0.3f) {
-    Hole h{};
-    h.kind = -1; h.size = g_wounds[i][3]; h.reach = h.size * 3.2f; h.shake = 1;
-    memcpy(h.at, g_wounds[i], 12); memcpy(h.along, g_wounds[i + 20], 12);
+    h.reach = h.kind == 4 ? std::clamp(h.size * 0.42f, 5.0f, 17.0f) * 1.2f + 3 : h.size * 1.2f + 3;
     holes.push_back(h);
   }
   for (Hole& h : holes) for (int k = 0; k < 3; k++) h.over[k] = h.out[(k + 1) % 3] * h.along[(k + 2) % 3] - h.out[(k + 2) % 3] * h.along[(k + 1) % 3];
@@ -202,9 +207,13 @@ static void Tear(IDirect3DDevice9* device) {
   for (RoundPoint& p : g_from) { turn(p.at, true); for (const Hole& h : holes) { const float x = p.at[0] - h.at[0], y = p.at[1] - h.at[1], z = p.at[2] - h.at[2]; closest = std::min(closest, sqrtf(x * x + y * y + z * z) - h.reach); } }
   static int told = 0;
   if (told < 6 && GetEnvironmentVariableA("ZVISUALS_TEST", nullptr, 0) > 0) { told++; Log("TEST tear: %d holes, closest corner %.1f cm outside, scale %.2f, %u corners", (int)holes.size(), closest, s, (unsigned)g_from.size()); }
+  // far away a triangle covers less of the picture, so it may be larger
+  float near2 = 1e12f;
+  for (const Hole& h : holes) near2 = std::min(near2, h.at[0] * h.at[0] + h.at[1] * h.at[1] + h.at[2] * h.at[2]);
+  const float fine = std::clamp(sqrtf(near2) / 270, 1.5f, 8.0f);
   auto split = [&](const float* a, const float* b) {
     const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2], l = x * x + y * y + z * z;
-    if (l < 1.5f * 1.5f) return false;
+    if (l < fine * fine) return false;
     for (const Hole& h : holes) {
       const float px = (a[0] + b[0]) / 2 - h.at[0], py = (a[1] + b[1]) / 2 - h.at[1], pz = (a[2] + b[2]) / 2 - h.at[2], reach = h.reach + sqrtf(l) / 2;
       if (px * px + py * py + pz * pz < reach * reach) return true;
@@ -215,10 +224,21 @@ static void Tear(IDirect3DDevice9* device) {
     g_next.clear();
     bool any = false;
     const size_t all = g_corners.size();
+    // two triangles share the middle of their edge
+    struct Middle { int a, b, at; };
+    static std::vector<Middle> middles;
+    size_t room = 256;
+    while (room < all) room <<= 1;
+    middles.assign(room, { -1, -1, -1 });
     for (size_t t = 0; t < all; t += 3) {
       int c[3] = { g_corners[t], g_corners[t + 1], g_corners[t + 2] }, mid[3] = { -1, -1, -1 }, count = 0;
       for (int e = 0; e < 3; e++) if (split(g_from[c[e]].at, g_from[c[(e + 1) % 3]].at)) {
-        const RoundPoint a = g_from[c[e]], b = g_from[c[(e + 1) % 3]];
+        const int low = std::min(c[e], c[(e + 1) % 3]), high = std::max(c[e], c[(e + 1) % 3]);
+        size_t place = ((unsigned)low * 2654435761u ^ (unsigned)high * 2246822519u) >> 7 & (room - 1);
+        size_t tries = 0;
+        while (middles[place].at >= 0 && (middles[place].a != low || middles[place].b != high) && tries++ < 64) place = (place + 1) & (room - 1);
+        if (middles[place].at >= 0 && middles[place].a == low && middles[place].b == high) { mid[e] = middles[place].at; count++; continue; }
+        const RoundPoint a = g_from[low], b = g_from[high];
         RoundPoint p;
         float l = 0;
         for (int k = 0; k < 3; k++) { p.at[k] = (a.at[k] + b.at[k]) / 2; p.n[k] = a.n[k] + b.n[k]; l += p.n[k] * p.n[k]; }
@@ -226,6 +246,7 @@ static void Tear(IDirect3DDevice9* device) {
         for (float& f : p.n) f /= l;
         p.u = (a.u + b.u) / 2; p.v = (a.v + b.v) / 2;
         mid[e] = (int)g_from.size(); g_from.push_back(p); count++;
+        if (middles[place].at < 0) middles[place] = { low, high, mid[e] };
       }
       auto put = [&](int a, int b, int d) { g_next.push_back(a); g_next.push_back(b); g_next.push_back(d); };
       any |= count > 0;
@@ -252,25 +273,24 @@ static void Tear(IDirect3DDevice9* device) {
       for (float& f : p.n) f /= nl;
       const float old[3] = { p.at[0], p.at[1], p.at[2] };
       const float n[3] = { p.n[0], p.n[1], p.n[2] };
+      float gone = 0, raised = 0;
       for (const Hole& h : holes) {
         const float d[3] = { old[0] - h.at[0], old[1] - h.at[1], old[2] - h.at[2] };
         if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > h.reach * h.reach) continue;
         const float x = d[0] * h.along[0] + d[1] * h.along[1] + d[2] * h.along[2];
-        if (h.kind < 0) {
-          // a cut, pointed at both ends, whose edges stand up a little
-          const float side = sqrtf(std::max(d[0] * d[0] + d[1] * d[1] + d[2] * d[2] - x * x, 0.0f)), a = x / (h.size * 2.8f), lens = std::max(1 - a * a, 0.0f), r = side / std::max(h.size * 1.25f * lens, 0.2f), lip = (r - 1.25f) / 0.3f;
-          const float in = lens * (std::max(1 - r, 0.0f) * h.size * 0.75f - expf(-lip * lip) * h.size * 0.22f);
-          for (int k = 0; k < 3; k++) p.at[k] -= n[k] * in;
-          continue;
-        }
         const float y = d[0] * h.over[0] + d[1] * h.over[1] + d[2] * h.over[2], z = d[0] * h.out[0] + d[1] * h.out[1] + d[2] * h.out[2];
-        const float face = Soft(-0.05f, 0.35f, n[0] * h.out[0] + n[1] * h.out[1] + n[2] * h.out[2]) * Soft(h.reach, h.reach * 0.6f, fabsf(z)) * h.shake;
+        const float face = Soft(h.kind == 2 ? -0.4f : -0.05f, h.kind == 2 ? 0.45f : 0.35f, n[0] * h.out[0] + n[1] * h.out[1] + n[2] * h.out[2]) * Soft(h.reach, h.reach * 0.6f, fabsf(z)) * h.shake;
         near_++;
         if (face <= 0) continue;
-        const float in = Pit(h.kind, x, y, h.size, h.heavy, h.seed) * face, gx = (Pit(h.kind, x + 0.9f, y, h.size, h.heavy, h.seed) - Pit(h.kind, x - 0.9f, y, h.size, h.heavy, h.seed)) / 1.8f * face, gy = (Pit(h.kind, x, y + 0.9f, h.size, h.heavy, h.seed) - Pit(h.kind, x, y - 0.9f, h.size, h.heavy, h.seed)) / 1.8f * face;
+        const float raw = Pit(h.kind, x, y, h.size, h.heavy, h.seed), in = Capped(raw, h.cap) * face, gx = (Pit(h.kind, x + 0.9f, y, h.size, h.heavy, h.seed) - raw) / 0.9f * face, gy = (Pit(h.kind, x, y + 0.9f, h.size, h.heavy, h.seed) - raw) / 0.9f * face;
+        if (in == 0 && gx == 0 && gy == 0) continue;
         if (in > deepest) deepest = in;
         moved++;
-        for (int k = 0; k < 3; k++) { p.at[k] -= h.out[k] * in; p.n[k] += (h.along[k] * gx + h.over[k] * gy) * 0.8f; }
+        // where wounds meet, the second one finds a hollow already
+        const float more = in > 0 ? std::max(in - gone, in * 0.25f) : gone > 0 ? 0 : std::min(in - raised, 0.0f);
+        raised = std::min(raised, in);
+        gone = std::max(gone, in);
+        for (int k = 0; k < 3; k++) { p.at[k] -= h.out[k] * more; p.n[k] += (h.along[k] * gx + h.over[k] * gy) * (h.kind == 4 ? 0.35f : 0.7f); }
       }
       const float l = std::max(sqrtf(p.n[0] * p.n[0] + p.n[1] * p.n[1] + p.n[2] * p.n[2]), 1e-6f);
       for (float& f : p.n) f *= s / l;

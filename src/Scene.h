@@ -1,4 +1,5 @@
 #pragma once
+#define ZV_VERSION "0.12.0"
 #include "Engine.h"
 // The world as plain triangles, for things that the renderer of the game cannot do: shadows and grass. Scene.cpp reads the game,
 // Shadow.cpp draws, and neither knows the headers of the other
@@ -60,6 +61,8 @@ namespace ENGINE {
   struct PieceNow { const void* name; const PieceCorner* corners; int count; };
   const std::vector<PieceNow>& Wounds_Pieces();
   const std::vector<PieceCorner>& Wounds_Crystals();
+  // a picture that comes with the game, as it is in its files
+  bool Game_Picture(const char* name, std::vector<unsigned char>& all);
   // Post.cpp: from now on Post_TextureOf(name) is the picture with this number of the body that was drawn last
   void Post_NameBody(const void* name, int order);
   bool Post_Knows(const void* name);

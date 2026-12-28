@@ -19,7 +19,6 @@
 #include "Visuals.h"
 #include "Scene.h"
 
-#define ZV_VERSION "0.12.0"
 
 namespace ENGINE {
 
@@ -56,8 +55,9 @@ static void ReadSettings() {
   done = true;
   const zSTRING section("VISUALS");
   // for tests: ZVISUALS_SET=Relief=0;Glow=50 without touching the settings of the player
-  char over[256] = ";";
+  char over[700] = ";";
   GetEnvironmentVariableA("ZVISUALS_SET", over + 1, sizeof(over) - 1);
+  for (char& c : over) if (c == '|') c = ';';
   auto percent = [&](const char* key, int usual = 100) {
     const std::string name = std::string(";") + key + "=";
     if (const char* found = strstr(over, name.c_str())) return atoi(found + name.size()) / 100.0f;
@@ -231,10 +231,193 @@ static void GoTest() {
   float at[3] = {};
   if (Scene_BestPlace(kind, number, at)) { zVEC3 to(at[0], at[1] + 100, at[2]); oCNpc::player->ResetPos(to); }
 }
+// ZVISUALS_FLAT=<number>: the hero goes to a place that is flat for 5 m all around, below the open sky, with nothing beside it
+static void GoFlat() {
+  static const int number = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_FLAT", v, sizeof(v)) > 0 ? atoi(v) : -1; }();
+  oCNpc* hero = oCNpc::player;
+  if (number < 0 || g_testFrame != 12 || !hero || !hero->homeWorld || !hero->homeWorld->wayNet) return;
+  zCWorld* world = hero->homeWorld;
+  const int ground = zTRACERAY_VOB_IGNORE | zTRACERAY_STAT_POLY | zTRACERAY_POLY_IGNORE_TRANSP, all = zTRACERAY_STAT_POLY | zTRACERAY_VOB_IGNORE_CHARACTER | zTRACERAY_POLY_IGNORE_TRANSP;
+  struct Spot { float rough; zVEC3 at; };
+  std::vector<Spot> spots;
+  int guard = 0, count = 0;
+  for (auto* l = world->wayNet->wplist.GetNextInList(); l && guard < 6000; l = l->GetNextInList(), guard++) {
+    zCWaypoint* p = l->GetData();
+    if (!p) continue;
+    count++;
+    const zVEC3 at = p->GetPositionWorld();
+    auto under = [&](float x, float z, float& y) { if (!world->TraceRayNearestHit(zVEC3(at[0] + x, at[1] + 150, at[2] + z), zVEC3(0, -500, 0), (zCVob*)nullptr, ground)) return false; y = world->traceRayReport.foundIntersection[1]; return true; };
+    float mid, y, rough = 0;
+    if (!under(0, 0, mid) || world->TraceRayNearestHit(zVEC3(at[0], mid + 100, at[2]), zVEC3(0, 6000, 0), (zCVob*)nullptr, all)) continue;
+    bool good = true;
+    for (int k = 0; k < 36 && good; k++) { const float a = k * 0.5236f, r = 170.0f * (1 + k / 12); good = under(cosf(a) * r, sinf(a) * r, y); rough = std::max(rough, fabsf(y - mid)); good = good && rough < 30; }
+    for (int k = 0; k < 16 && good; k++) { const float a = k * 0.3927f; good = !world->TraceRayNearestHit(zVEC3(at[0], mid + 70, at[2]), zVEC3(cosf(a) * 750, 0, sinf(a) * 750), (zCVob*)nullptr, all); }
+    if (good) spots.push_back({ rough, zVEC3(at[0], mid, at[2]) });
+  }
+  std::sort(spots.begin(), spots.end(), [](const Spot& a, const Spot& b) { return a.rough < b.rough; });
+  Log("TEST flat: %d places of %d, the flattest %.0f cm", (int)spots.size(), count, spots.empty() ? -1.0f : spots[0].rough);
+  if (spots.empty()) return;
+  zVEC3 to = spots[std::min(number, (int)spots.size() - 1)].at;
+  // the fight is 260 cm in front of the hero
+  to -= hero->GetAtVectorWorld() * 260.0f;
+  to[1] += 100;
+  hero->ResetPos(to);
+}
+static char g_sheetName[40] = {};
 static int WoundTest() { static const int k = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_WOUND", v, sizeof(v)) > 0 ? atoi(v) : -1; }(); return k; }
 // ZVISUALS_WOUND=<kind of wound, 9 = one of each>, ZVISUALS_WHO=<instance>: such an animal appears, is hurt, and the camera stays beside it.
 // 10 = the engine itself hurts it, with a blade, fire and an arrow
+// ZVISUALS_SHEET=<frames for each>: every kind of wound on each of the creatures in ZVISUALS_WHO (with commas between them), from close by, from where
+// one stands when one fights, and dead from above. Pictures: zVisuals-s<creature><wound><view>.bmp
+struct SheetCase { int kind; float share, high; };
+static const SheetCase kSheet[] = { { 0, 0.05f, 0.72f }, { 0, 0.38f, 0.72f }, { 2, 0.38f, 0.75f }, { 5, 0.25f, 0.65f }, { 3, 0.40f, 0.65f }, { 4, 0.40f, 0.65f }, { 6, 0.35f, 0.65f }, { 100, 0.15f, 0 } };
+static bool SheetCamera(zMAT4& m) {
+  static const int each = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_SHEET", v, sizeof(v)) > 0 ? atoi(v) : 0; }();
+  if (each <= 0) return false;
+  static char names[200] = {};
+  static std::vector<std::string> list;
+  if (list.empty()) { GetEnvironmentVariableA("ZVISUALS_WHO", names, sizeof(names)); for (char* n = strtok(names, ","); n; n = strtok(nullptr, ",")) list.push_back(n); list.push_back(""); }
+  oCNpc* hero = oCNpc::player;
+  const int frame = g_testFrame - 200;
+  if (!hero || !hero->homeWorld || frame < 0) return true;
+  const int cases = (int)(sizeof(kSheet) / sizeof(kSheet[0])), at = frame / each, in = frame % each, one = at % cases, body = at / cases;
+  if (body + 1 >= (int)list.size()) return true;
+  static oCNpc* who = nullptr;
+  static zVEC3 place, front, side;
+  if (at == 0 && in == 0) {
+    place = hero->GetPositionWorld(); front = hero->GetAtVectorWorld(); side = hero->GetRightVectorWorld(); place += front * 260.0f;
+    // from which side one looks at it: there the sun may be behind the camera
+    char v[8] = {};
+    const float a = GetEnvironmentVariableA("ZVISUALS_SHEETTURN", v, sizeof(v)) > 0 ? (float)atof(v) * 0.01745f : 0;
+    const zVEC3 f = front;
+    front = f * cosf(a) + side * sinf(a); side = side * cosf(a) - f * sinf(a);
+  }
+  if (in == 0) {
+    if (who && who->homeWorld) { zVEC3 far_ = place - front * 3000.0f; who->ResetPos(far_); }
+    const int index = parser->GetIndex(zSTRING(list[body].c_str()));
+    who = index >= 0 ? ogame->GetSpawnManager()->SummonNpc(index, place, 100) : nullptr;
+    Log("TEST sheet: %s, wound %d, share %.2f, %s", list[body].c_str(), kSheet[one].kind, kSheet[one].share, who ? "there" : "NOT there");
+  }
+  if (!who || !who->homeWorld) return true;
+  if (in < each * 6 / 10) { who->state.EndCurrentState(); who->GetEM(0)->KillMessages(); who->SetHeadingAtWorld(who->IsHuman() ? front * -0.8f + side * 0.6f : front * -0.3f + side * 0.95f); }
+  const zTBBox3D& b = who->bbox3D;
+  const float large = std::max({ b.maxs[0] - b.mins[0], b.maxs[1] - b.mins[1], b.maxs[2] - b.mins[2] }), tall = b.maxs[1] - b.mins[1];
+  const zVEC3 mid((b.mins[0] + b.maxs[0]) / 2, (b.mins[1] + b.maxs[1]) / 2, (b.mins[2] + b.maxs[2]) / 2);
+  const zVEC3 stand = who->GetPositionWorld() - front * 200.0f + side * 60.0f;
+  // what the last one dropped lies there and glitters
+  if (in == 1 || in == each * 6 / 10 + 3) {
+    std::vector<oCItem*> lost;
+    int guard = 0;
+    for (auto* l = ogame->GetGameWorld()->voblist_items ? ogame->GetGameWorld()->voblist_items->GetNextInList() : nullptr; l && guard < 9000; l = l->GetNextInList(), guard++) if (oCItem* i = l->GetData()) { zVEC3 d = i->GetPositionWorld() - place; if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 700 * 700) lost.push_back(i); }
+    for (oCItem* i : lost) ogame->GetGameWorld()->RemoveVob(i);
+  }
+  // nothing to loot: that would glitter as well
+  if (in == each * 6 / 10 - 1) who->inventory2.ClearInventory();
+  if (in == 6) who->attribute[0] = std::max(who->attribute[1] * 6 / 10, 1);
+  if (in == 8) {
+    const float from[3] = { stand[0], mid[1] + tall * 0.25f, stand[2] };
+    // 100: a long fight, eight blows of all kinds
+    static const int kFight[] = { 0, 0, 2, 5, 0, 4, 2, 3 };
+    if (kSheet[one].kind == 100) for (int i = 0; i < 8; i++) Wounds_Test(who, kFight[i], from, 0.40f + 0.07f * ((i * 5) % 8), 0.08f + 0.03f * i);
+    else Wounds_Test(who, kSheet[one].kind, from, kSheet[one].high, kSheet[one].share);
+  }
+  if (in == each * 6 / 10) { who->attribute[0] = 0; who->DoDie(hero); }
+  const int view = in < each * 4 / 10 ? 0 : in < each * 6 / 10 ? 1 : 2;
+  zVEC3 eye, to = mid;
+  if (view == 0) { to[1] += tall * 0.12f; eye = to - front * (large * 0.55f + 45) + side * (large * 0.12f + 10); eye[1] += tall * 0.10f; }
+  else if (view == 1) { eye = mid - front * 330.0f + side * 90.0f; eye[1] += 90; }
+  else { eye = mid - front * (large * 0.45f + 30) + side * 20.0f; eye[1] += large * 0.75f + 60; }
+  float look[3] = { to[0] - eye[0], to[1] - eye[1], to[2] - eye[2] };
+  const float l = sqrtf(look[0] * look[0] + look[1] * look[1] + look[2] * look[2]);
+  for (float& v : look) v /= l;
+  const float f = std::max(sqrtf(look[0] * look[0] + look[2] * look[2]), 0.01f), right[3] = { look[2] / f, 0, -look[0] / f }, up[3] = { look[1] * right[2], look[2] * right[0] - look[0] * right[2], -look[1] * right[0] };
+  for (int i = 0; i < 3; i++) { m[i][0] = right[i]; m[i][1] = up[i]; m[i][2] = look[i]; m[i][3] = eye[i]; }
+  if (in == each * 4 / 10 - 2 || in == each * 6 / 10 - 2 || in == each - 2) sprintf_s(g_sheetName, "zVisuals-s%d%d%d.bmp", body, one, view);
+  return true;
+}
+// ZVISUALS_WOUND=25: a duel. ZVISUALS_PREY stands there alive, a fresh one each time. ZVISUALS_WHO strikes it with a real blow of the engine, 80 cm of air
+// between them, from above, from the left and from the right. Then an arrow, fire, ice and lightning, each from three sides, from 7 m away.
+// Seen from where the blow came from, and from the side. Pictures: zVisuals-d<kind><way><view>.bmp. ZVISUALS_SHARE: how much of the life is lost
+// ZVISUALS_SERIES=1: one creature for each row and 1, 3, 6 blows. Rows: light and heavy blows of a sword, light and heavy ones of a club
+static bool Series() { static const bool on = GetEnvironmentVariableA("ZVISUALS_SERIES", nullptr, 0) > 0; return on; }
+static void Duel(zMAT4& m, oCNpc* who) {
+  static oCNpc* prey = nullptr;
+  static zVEC3 base, ahead, side, from;
+  static float share = 0.35f;
+  oCNpc* hero = oCNpc::player;
+  const bool series = Series();
+  const int kRound = series ? 240 : 110, frame = g_testFrame - 200, round = frame / kRound, real = frame % kRound, row = round / 3, way = round % 3;
+  // a series has two more blows in the middle of each round
+  const int in = !series || real < 74 ? real : real < 204 ? 73 : real - 130, kind = series ? 0 : row;
+  if (frame < 0 || row > (series ? 3 : 4)) return;
+  if (series) share = row % 2 ? 0.14f : 0.05f;
+  if (frame == 0) {
+    ahead = hero->GetAtVectorWorld(); side = hero->GetRightVectorWorld(); base = hero->GetPositionWorld() + ahead * 260.0f;
+    char v[8] = {};
+    if (GetEnvironmentVariableA("ZVISUALS_SHARE", v, sizeof(v)) > 0) share = (float)atof(v);
+  }
+  if (in == 0 && (!series || way == 0)) {
+    if (prey && prey->homeWorld) { zVEC3 far_ = base + ahead * 4000.0f; prey->ResetPos(far_); }
+    zVEC3 away = base - side * 500.0f;
+    who->ResetPos(away);
+    char name[64] = "SCAVENGER";
+    GetEnvironmentVariableA("ZVISUALS_PREY", name, sizeof(name));
+    prey = nullptr;
+    for (int k = 0; k < 8 && !prey; k++) { zVEC3 at = base + ahead * (k % 4 * 60.0f) + side * (k / 4 * 90.0f); prey = ogame->GetSpawnManager()->SummonNpc(parser->GetIndex(zSTRING(name)), at, 100); }
+    if (!prey) Log("TEST duel: %s is NOT there", name);
+    // a sword meets it from the front, the rest from the front, from its left and from its right
+    from = kind == 0 || way == 0 ? side * -1.0f : way == 1 ? ahead : ahead * -1.0f;
+  }
+  if (!prey || !prey->homeWorld) return;
+  prey->state.EndCurrentState();
+  if (in < 24) {
+    prey->GetEM(0)->KillMessages(); prey->SetHeadingAtWorld(side * -1.0f);
+    who->state.EndCurrentState(); who->GetEM(0)->KillMessages();
+    if (in == 1 && kind == 0 && !series) who->EquipBestWeapon(2);
+    if (in == 2 && kind == 0 && (series ? way == 0 && row % 2 == 0 : !who->GetWeapon())) {
+      const bool club = series && row > 1;
+      int index = -1;
+      if (club) for (const char* n : { "ITMW_1H_MACE_03", "ITMW_1H_MACE_01", "ITMW_1H_CLUB_01", "ITMW_1H_VLK_MACE", "ITMW_1H_BAU_MACE" }) if (index < 0) index = parser->GetIndex(zSTRING(n));
+      for (const char* n : { "ITMW_1H_SWORD_03", "ITMW_1H_SWORD_LONG_03", "ITMW_1H_SWORD_01", "ITMW_1H_SLD_SWORD", "ITMW_1H_MIL_SWORD", "ITMW_1H_VLK_SWORD" }) if (index < 0) index = parser->GetIndex(zSTRING(n));
+      if (index >= 0) { who->PutInSlot(zSTRING("ZS_RIGHTHAND"), zfactory->CreateItem(index), 1); who->SetWeaponMode(3); }
+      Log("TEST duel: sword %d, %s", index, who->GetWeapon() ? "in the hand" : "NOT in the hand");
+    }
+    const zTBBox3D& b = prey->bbox3D;
+    const float half = std::max(b.maxs[0] - b.mins[0], b.maxs[2] - b.mins[2]) / 2;
+    if (in > 2 && in < 8) { zVEC3 to = prey->GetPositionWorld() + from * (kind == 0 ? half + 80.0f : 700.0f); who->ResetPos(to); if (in == 7) Log("TEST duel %d %d: %.0f cm from the middle, body %.0f", kind, way, (who->GetPositionWorld() - prey->GetPositionWorld()).Length(), half); }
+    who->SetHeadingAtWorld(from * -1.0f);
+    who->SetEnemy(prey);
+    if (!series) prey->attribute[0] = prey->attribute[1] = 400;
+  }
+  // no matter which weapon it has
+  if (in == 23 && kind == 0 && (!series || way == 0)) prey->attribute[0] = prey->attribute[1] = (int)(85 / std::max(share, 0.05f) * 0.75f);
+  const int blow = !series ? 0 : real == 24 ? 0 : real == 90 && way > 0 ? 1 : real == 150 && way > 1 ? 2 : -1;
+  if (series ? blow >= 0 : in == 24) {
+    const int swing = series ? (way + blow) % 3 : way;
+    const zVEC3 w = who->GetPositionWorld();
+    const float at[3] = { w[0], w[1] + 40, w[2] };
+    if (kind == 0) {
+      const int ani = who->GetModel()->GetAniIDFromAniName(zSTRING(swing == 0 ? "S_1HATTACK" : swing == 1 ? "T_1HATTACKL" : "T_1HATTACKR"));
+      who->GetEM(0)->OnMessage(new oCMsgAttack(swing == 0 ? oCMsgAttack::EV_ATTACKFORWARD : swing == 1 ? oCMsgAttack::EV_ATTACKLEFT : oCMsgAttack::EV_ATTACKRIGHT, ani, 0), who);
+    }
+    else Wounds_Test(prey, kind == 1 ? 1 : kind == 2 ? 3 : kind == 3 ? 4 : 6, at, 0.6f, share);
+  }
+  if (in == 80) Log("TEST duel %d %d: life %d of %d", kind, way, prey->attribute[0], prey->attribute[1]);
+  // out of the picture
+  if (in == 74) { zVEC3 off = base - side * 1500.0f; who->ResetPos(off); }
+  const zVEC3 across(from[2], 0, -from[0]);
+  const int view = in < 92 ? 0 : 1;
+  zVEC3 to = prey->GetPositionWorld(), eye = to + (view == 0 ? from * 220.0f + across * (way == 2 ? -110.0f : 110.0f) : from * 90.0f + across * (way == 2 ? 230.0f : -230.0f));
+  eye[1] += 85;
+  float look[3] = { to[0] - eye[0], to[1] - eye[1], to[2] - eye[2] };
+  const float l = sqrtf(look[0] * look[0] + look[1] * look[1] + look[2] * look[2]);
+  for (float& v : look) v /= l;
+  const float f = std::max(sqrtf(look[0] * look[0] + look[2] * look[2]), 0.01f), right[3] = { look[2] / f, 0, -look[0] / f }, up[3] = { look[1] * right[2], look[2] * right[0] - look[0] * right[2], -look[1] * right[0] };
+  for (int i = 0; i < 3; i++) { m[i][0] = right[i]; m[i][1] = up[i]; m[i][2] = look[i]; m[i][3] = eye[i]; }
+  if (in == 90 || in == 107) sprintf_s(g_sheetName, "zVisuals-d%d%d%d.bmp", row, way, view);
+}
 static void WoundCamera(zMAT4& m) {
+  if (SheetCamera(m)) return;
   static oCNpc* who = nullptr;
   static zVEC3 stand;
   static oCNpc* prey = nullptr;
@@ -248,6 +431,7 @@ static void WoundCamera(zMAT4& m) {
     Log("TEST wound: %s is %d, %s", name, index, who ? "there" : "NOT there");
   }
   if (!who || !who->homeWorld) return;
+  if (WoundTest() == 25) { Duel(m, who); return; }
   oCNpc* const shown = prey && prey->homeWorld ? prey : who;
   const zVEC3 at = shown->GetPositionWorld(), side = shown->GetRightVectorWorld(), ahead = shown->GetAtVectorWorld();
   const zTBBox3D& b = shown->bbox3D;
@@ -538,7 +722,7 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   }
   zMAT4 seen{};
   zCVob* const still = !eyes && TestHour() >= 0 && ogame && world == ogame->GetGameWorld() ? camera.connectedVob : nullptr;
-  if (still) { seen = still->trafoObjToWorld; GoTest(); StillCamera(still->trafoObjToWorld); WoundCamera(still->trafoObjToWorld); }
+  if (still) { seen = still->trafoObjToWorld; GoTest(); GoFlat(); StillCamera(still->trafoObjToWorld); WoundCamera(still->trafoObjToWorld); }
   struct Back { zCVob* v; zMAT4& m; ~Back() { if (v) v->trafoObjToWorld = m; } } back{ still, seen };
   const bool ours = g_set.shader && ogame && world == ogame->GetGameWorld();
   if (ours) {
@@ -604,6 +788,7 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   static const bool above = GetEnvironmentVariableA("ZVISUALS_UP", nullptr, 0) > 0;
   if (above && ours && g_testFrame % 150 == 100) Log("TEST from above: far clip %.0f, fog %.0f to %.0f", camera.farClipZ, seenPlace.sea[1], seenPlace.sea[2]);
   if (world == ogame->GetGameWorld()) WalkTest(seenPlace);
+  if (g_sheetName[0] && ogame && world == ogame->GetGameWorld()) { Post_Save(g_sheetName); g_sheetName[0] = 0; }
   // ZVISUALS_SERIES: a picture every sixth of a second, for what changes with time
   static const int series = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_SERIES", v, sizeof(v)) > 0 ? std::max(atoi(v), 1) : 0; }();
   if (series == 2 && g_testFrame >= 480 && g_testFrame < 580 && ogame && world == ogame->GetGameWorld()) { char path[64]; sprintf(path, "zVisuals-f%02d.bmp", g_testFrame - 480); Post_Save(path); }
@@ -969,9 +1154,16 @@ static int DrawVob(zCVob* vob, zTRenderContext& context) {
   if (body) {
     float wounds[64][4] = {};
     bool dry = false;
-    const int count = Wounds_Begin(vob, g_place, wounds, &dry);
+    float person = 0;
+    const int count = Wounds_Begin(vob, g_place, wounds, &dry, &person);
     hurt = count > 0;
-    if (count > 0 || g_set.skin > 0) Post_Body(count, wounds, dry);
+    // Light of the sky on the side that the sun does not reach: the game leaves that black. As much as the place lets in, and little at night
+    float dark[3], sky[4] = {};
+    Scene_Light(dark, sky);
+    const zCOLOR own = vob->lightColorStat;
+    const float in_ = (own.r * 0.3f + own.g * 0.59f + own.b * 0.11f) / 255 * 0.36f;
+    sky[0] *= in_ * 0.94f; sky[1] *= in_; sky[2] *= in_ * 1.02f;
+    if (count > 0 || g_set.skin > 0) Post_Body(count, wounds, dry, person, sky);
   }
   if (hurt && FromCamera(vob) < 1700) Post_Round(FromCamera(vob) < 700 ? 2 : 1);
   else if (g_set.round > 0 && (body || tree)) { const float far_ = FromCamera(vob) / std::max(g_set.round, 0.25f); Post_Round(tree ? (far_ < 1500 ? 1 : 0) : far_ < 450 ? 2 : far_ < 1700 ? 1 : 0); }
