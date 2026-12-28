@@ -49,11 +49,11 @@ static IDirect3DSurface9* g_manySamples = nullptr;
 static bool IsOurDepth(IDirect3DSurface9* s) { return s && s == (g_manySamples ? g_manySamples : g_depthSurface); }
 static IDirect3DVertexShader9* g_vs = nullptr;
 // the others besides VS
-static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock", "VS_Plant", "VS_WorldLeaf", "VS_Wall", "VS_Fall", "VS_Mist", "VS_Clutter", "VS_Ground" };
-enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, VS_ROCK, VS_PLANT, VS_WORLDLEAF, VS_WALL, VS_FALL, VS_MIST, VS_CLUTTER, VS_GROUND, MORE_VS };
+static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock", "VS_Plant", "VS_WorldLeaf", "VS_Wall", "VS_Fall", "VS_Mist", "VS_Clutter", "VS_Ground", "VS_Piece" };
+enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, VS_ROCK, VS_PLANT, VS_WORLDLEAF, VS_WALL, VS_FALL, VS_MIST, VS_CLUTTER, VS_GROUND, VS_PIECE, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Fall", "PS_Wall", "PS_Around", "PS_Mist", "PS_Body", "PS_Clutter", "PS_Fog", "PS_Larger", "PS_Crisp" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, FALL, WALL, AROUND, MIST, BODY, CLUTTER, FOG, LARGER, CRISP, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Fall", "PS_Wall", "PS_Around", "PS_Mist", "PS_Body", "PS_Clutter", "PS_Fog", "PS_Larger", "PS_Crisp", "PS_Piece", "PS_Crystal" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, FALL, WALL, AROUND, MIST, BODY, CLUTTER, FOG, LARGER, CRISP, PIECE, CRYSTAL, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -335,8 +335,8 @@ static void ReliefFog() {
   SetFrame();
 }
 
-static int g_stuff = 3;
-void Post_Stuff(int kind) { g_stuff = kind; }
+static float g_stuff = 3;
+void Post_Stuff(float kind) { g_stuff = kind; }
 static void SetDetail(bool lit) {
   IDirect3DTexture9* const picture = g_detailKind >= 0 ? g_detail[g_detailKind] : nullptr;
   const float strength[4] = { picture ? g_set.detail : 0, g_detailWorld, 0, g_turned ? 1.0f : 0.0f };
@@ -423,15 +423,22 @@ static bool PlantShader(DWORD fvf, bool leaf) {
 
 static bool g_body = false;
 static void BindNoise();
+// the pictures of the body that is drawn now, in their order
+static std::vector<IDirect3DTexture9*> g_bodySeen;
+void Post_NameBody(const void* name, int order) { if (!g_bodySeen.empty()) g_pictures[name] = g_bodySeen[std::min<size_t>(order, g_bodySeen.size() - 1)]; }
+bool Post_Knows(const void* name) { return g_pictures.count(name) != 0; }
 void Post_Body(int count, const float (*wounds)[4], bool dry) {
+  if (count >= 0) g_bodySeen.clear();
   g_body = count >= 0 && Post_OwnWind();
   if (!g_body) return;
-  float n[25][4] = {};
+  float n[45][4] = {};
   if (count > 0) memcpy(n[0], wounds, count * 48);
   // out of reach
   for (int i = count; i < 8; i++) n[i * 3][2] = -1e6f;
   n[24][0] = (float)count; n[24][1] = std::min(g_set.skin, 2.0f); n[24][2] = dry ? 1.0f : 0.0f;
-  g_device->SetPixelShaderConstantF(100, n[0], 25);
+  if (count > 0) memcpy(n[25], wounds + 24, 20 * 16);
+  n[24][3] = n[25][3] > 0 ? 1.0f : 0.0f;
+  g_device->SetPixelShaderConstantF(100, n[0], 45);
   BindNoise();
 }
 float Post_WallPicture(IDirect3DTexture9* picture, bool turned, int grain) {
@@ -509,6 +516,7 @@ static bool ReliefOn() {
     Heights& h = g_heights[texture];
     if (!h.source) { texture->AddRef(); h.source = texture; }
     if (g_pictureNow) g_pictures[g_pictureNow] = texture;
+    if (g_body && g_bodySeen.size() < 16) g_bodySeen.push_back(texture);
     if (!h.texture || h.width != d.Width || h.height != d.Height || h.format != d.Format) {
       if (!h.useless && g_asked.size() < 64) {
         bool waits = false;
@@ -687,6 +695,7 @@ static void DropTextures() {
   Clutter_Drop();
   Waves_Drop();
   Ground_Drop();
+  Pieces_Drop();
   Drop(g_fogMap);
   Rock_Drop();
   Sparks_Drop();
@@ -1213,7 +1222,11 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
   // the noise is made by the first picture
   const bool rock = ours && outdoors && g_fastRelief && g_noise && g_set.rocks > 0 && Rock_Near(g_device, place);
   const bool ground = ours && outdoors && g_fastRelief && g_noise && g_set.ground > 0 && g_set.relief > 0 && Ground_Near(g_device, place);
-  if ((!grass && !litter && !rock && !clutter && !ground) || FAILED(g_device->CreateStateBlock(D3DSBT_ALL, &before))) return;
+  static const std::vector<PieceNow> kNoPieces;
+  const std::vector<PieceNow>& pieces = ours && g_fastRelief && g_noise && g_set.wounds > 0 ? Wounds_Pieces() : kNoPieces;
+  static const std::vector<PieceCorner> kNoIce;
+  const std::vector<PieceCorner>& ice = ours && g_noise && g_set.wounds > 0 ? Wounds_Crystals() : kNoIce;
+  if ((!grass && !litter && !rock && !clutter && !ground && pieces.empty() && ice.empty()) || FAILED(g_device->CreateStateBlock(D3DSBT_ALL, &before))) return;
   const bool began = SUCCEEDED(Hook_BeginScene(g_device));
   SeeDepth();
   const DWORD states[][2] = { { D3DRS_ZENABLE, TRUE }, { D3DRS_ZWRITEENABLE, TRUE }, { D3DRS_ZFUNC, (DWORD)(g_reverse[0] > 0 ? D3DCMP_GREATEREQUAL : D3DCMP_LESSEQUAL) }, { D3DRS_ALPHABLENDENABLE, FALSE }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE },
@@ -1240,6 +1253,20 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
     Profile_Mark("ground");
     if (g_detail[0]) g_device->SetTexture(5, g_detail[0]);
   }
+  if (!pieces.empty()) {
+    Post_Cliff(place);
+    Pieces_Draw(g_device, g_moreVs[VS_PIECE], g_ps[PIECE], eye, place, pieces);
+    g_device->SetPixelShaderConstantF(3, &eye.nearest, 1);
+    if (g_detail[0]) g_device->SetTexture(5, g_detail[0]);
+  }
+  if (!ice.empty()) {
+    Post_Cliff(place);
+    BindNoise();
+    Crystals_Draw(g_device, g_moreVs[VS_PIECE], g_ps[CRYSTAL], eye, place, ice);
+  }
+  // how far the ground is lifted
+  const float lifted[4] = { ground ? std::min(g_set.ground, 1.6f) : 0, 0, 0, 0 };
+  g_device->SetVertexShaderConstantF(93, lifted, 1);
   if (litter) {
     Litter_Draw(g_device, g_moreVs[VS_LITTER], g_ps[LITTER], eye, place);
     Litter_Fall(g_device, g_moreVs[VS_FALLING]);

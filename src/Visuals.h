@@ -89,6 +89,8 @@ namespace ENGINE {
   // Wounds.cpp: around the drawing of a body
   int Wounds_Begin(zCVob* vob, const Place& place, float (*out)[4], bool* dry);
   void Wounds_End();
+  // before a body is drawn: where its weapon is
+  void Wounds_Track(zCVob* vob);
   // for tests: 0 blade, 1 point, 2 club, 3 fire, 4 cold, 5 claws, 6 lightning
   void Wounds_Test(oCNpc* npc, int kind, const float from[3], float high);
 
@@ -124,7 +126,7 @@ namespace ENGINE {
   void Post_Body(int count, const float (*wounds)[4], bool dry);
   void Post_Detail(int kind, bool world);
   // 0 stone, 1 soil, 2 wood, 3 cloth and leather, 4 metal, 5 bark: how it sends light back
-  void Post_Stuff(int kind);
+  void Post_Stuff(float kind);
   // the next thing gets finer triangles: so many times four
   void Post_Round(int level);
   // the next thing is a tree: middle of its crown seen from the camera, radius, a number of its own, 3 x nothing. nullptr = no tree

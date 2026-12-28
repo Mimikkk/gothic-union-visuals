@@ -446,6 +446,19 @@ static void Moving(const Place& place, float life) {
     const P3 x{ place.world[0][0], place.world[1][0], place.world[2][0] }, y2{ place.world[0][1], place.world[1][1], place.world[2][1] };
     quad(g_veil, { s.at[0] + cosf(a) * out_ * s.age, s.at[1] + y, s.at[2] + sinf(a) * out_ * s.age }, x * r, y2 * r, { 0, 1, 0 }, 0.9f, PUFF, s.own, pale, 1);
   }
+  // blood: drops that are drawn out along their way, then flat spots that dry
+  for (const BloodSpot& b : Wounds_Blood()) {
+    const P3 at{ b.at[0], b.at[1], b.at[2] }, n{ b.n[0], b.n[1], b.n[2] };
+    const float own = fabsf(b.v[0] * 0.0137f + b.v[2] * 0.0211f), dry = std::min(b.age / 45, 1.0f), red[3] = { 0.150f - 0.075f * dry, 0.006f + 0.010f * dry, 0.006f + 0.004f * dry };
+    if (b.lies) {
+      const P3 way = UnitP(P3{ b.v[0], 0, b.v[2] } + P3{ 0.01f, 0, 0 }), side = UnitP(CrossP(n, way)), ahead = CrossP(side, n);
+      quad(g_veil, at + n * 1.0f, side * b.size, ahead * (b.size * (1.1f + own - floorf(own))), n, std::min((100 - b.age) / 25, 1.0f) * 1.25f, PUFF, own - floorf(own), red, 1);
+    }
+    else {
+      const P3 v{ b.v[0], b.v[1], b.v[2] }, look = UnitP(at - P3{ eye[0], eye[1], eye[2] }), along = UnitP(v), side = UnitP(CrossP(along, look));
+      quad(g_veil, at, side * b.size, along * (b.size * 2.2f), { 0, 1, 0 }, 1.25f, PUFF, 0.5f, red, 1);
+    }
+  }
   if (life <= 0) return;
   // flies around the dead
   float dead[4][4];

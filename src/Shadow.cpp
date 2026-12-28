@@ -28,7 +28,7 @@ static IDirect3DSurface9* g_noColor = nullptr;
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static bool g_failed = false;
 // where the near map was when the people of this picture were drawn into theirs
-static float g_peopleAt[3] = {};
+static float g_peopleRows[3][4] = {};
 static const float kNear = 1700, kFar = 8500, kDeep = 16000;
 
 void Shadow_Drop() {
@@ -212,7 +212,12 @@ bool Shadow_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3D
   out.nearMap = g_near.depth;
   out.farMap = g_far.depth;
   out.people = g_people.depth;
-  for (int i = 0; i < 3; i++) out.people_[i] = g_peopleAt[i] - g_near.rows[i][3];
+  // People were drawn with the map as it was before this picture. How far that is from the new one, seen from here: the sun has moved on a little, and
+  // counted from the middle of the world even a tiny turn is a long way
+  for (int i = 0; i < 3; i++) {
+    out.people_[i] = g_peopleRows[i][3] - g_near.rows[i][3];
+    for (int k = 0; k < 3; k++) out.people_[i] += (g_peopleRows[i][k] - g_near.rows[i][k]) * eye[k];
+  }
   out.people_[3] = 0;
   return g_near.ready && g_far.ready;
 }
@@ -227,7 +232,7 @@ static const D3DRENDERSTATETYPE kStates[7] = { D3DRS_COLORWRITEENABLE, D3DRS_ZWR
 
 bool Shadow_PersonBegin(IDirect3DDevice9* device, const Place& place) {
   if (!g_near.ready || !g_people.surface || !g_noColor) return false;
-  for (int i = 0; i < 3; i++) g_peopleAt[i] = g_near.rows[i][3];
+  memcpy(g_peopleRows, g_near.rows, sizeof(g_peopleRows));
   device->GetRenderTarget(0, &g_oldTarget);
   device->GetDepthStencilSurface(&g_oldDepth);
   device->GetViewport(&g_oldView);

@@ -237,6 +237,7 @@ static int WoundTest() { static const int k = [] { char v[8] = {}; return GetEnv
 static void WoundCamera(zMAT4& m) {
   static oCNpc* who = nullptr;
   static zVEC3 stand;
+  static oCNpc* prey = nullptr;
   oCNpc* hero = oCNpc::player;
   if (WoundTest() < 0 || !hero || !hero->homeWorld) return;
   if (g_testFrame == 30) {
@@ -247,14 +248,44 @@ static void WoundCamera(zMAT4& m) {
     Log("TEST wound: %s is %d, %s", name, index, who ? "there" : "NOT there");
   }
   if (!who || !who->homeWorld) return;
-  const zVEC3 at = who->GetPositionWorld(), side = who->GetRightVectorWorld(), ahead = who->GetAtVectorWorld();
-  const zTBBox3D& b = who->bbox3D;
+  oCNpc* const shown = prey && prey->homeWorld ? prey : who;
+  const zVEC3 at = shown->GetPositionWorld(), side = shown->GetRightVectorWorld(), ahead = shown->GetAtVectorWorld();
+  const zTBBox3D& b = shown->bbox3D;
   const float large = std::max({ b.maxs[0] - b.mins[0], b.maxs[1] - b.mins[1], b.maxs[2] - b.mins[2] });
   zVEC3 eye = at + side * (large * 0.50f + 35) + ahead * large * 0.25f;
   eye[1] += large * 0.22f;
   const float from[3] = { eye[0], eye[1], eye[2] };
-  if (g_testFrame == 110 && WoundTest() < 10) who->attribute[0] = std::max(who->attribute[1] * 6 / 10, 1);
+  if (g_testFrame == 110 && (WoundTest() < 10 || WoundTest() == 20)) who->attribute[0] = std::max(who->attribute[1] * 6 / 10, 1);
   if (WoundTest() < 9 && g_testFrame == 120) Wounds_Test(who, WoundTest(), from, 0.65f);
+  // 21 = it attacks the player, and the engine says where the blows go
+  if (WoundTest() == 21) {
+    hero->attribute[0] = hero->attribute[1] = 400;
+    if (g_testFrame == 90) {
+      who->SetEnemy(hero);
+      const char* name = who->IsHuman() ? "ZS_ATTACK" : "ZS_MM_ATTACK";
+      zCPar_Symbol* target = parser->GetSymbol(zSTRING("OTHER"));
+      if (target) target->offset = (int)(size_t)(oCNpc*)hero;
+      if (who->IsHuman()) who->EquipBestWeapon(2);
+      const int went = who->state.StartAIState(zSTRING(name), 0, 0, 0, 0);
+      Log("TEST attack: %s, %d", name, went);
+    }
+    // The swing by hand, since they only circle, and at something else: the player cannot be hurt in tests. The blow falls at another moment each time
+    if (g_testFrame == 95) { prey = ogame->GetSpawnManager()->SummonNpc(parser->GetIndex(zSTRING("SCAVENGER")), who->GetPositionWorld() + who->GetAtVectorWorld() * 110.0f, 100); if (prey) prey->attribute[0] = prey->attribute[1] = 1000; }
+    if (prey && prey->homeWorld && g_testFrame >= 300) {
+      const int k = g_testFrame / 150, in = g_testFrame % 150;
+      if (in == 0) {
+        if (who->IsHuman()) who->SetWeaponMode(3);
+        who->SetPositionWorld(prey->GetPositionWorld() - prey->GetRightVectorWorld() * 100.0f);
+        who->SetHeadingAtWorld(prey->GetRightVectorWorld());
+        zCModel* m = who->GetModel();
+        for (const char* ani : { "S_1HATTACK", "S_2HATTACK", "S_FISTATTACK" }) if (m && (!who->GetWeapon() ? strstr(ani, "FIST") != nullptr : strstr(ani, "FIST") == nullptr) && m->GetAniIDFromAniName(zSTRING(ani)) >= 0) { m->StartAni(zSTRING(ani), 0); break; }
+      }
+      if (in == 12 + k * 4) ((zCVob*)prey)->OnDamage(who, who, k == 2 ? 60.0f : k == 3 ? 250.0f : k == 4 ? 400.0f : 1500.0f, oEDamageType_Edge, prey->GetPositionWorld());
+    }
+    if (g_testFrame % 100 == 0) { const zVEC3 a = who->GetPositionWorld(), h = hero->GetPositionWorld(); Log("TEST attack: %.0f cm away, weapon %d, life of the player %d", (a - h).Length(), who->GetWeapon() != nullptr, hero->attribute[0]); }
+  }
+  // 20 = a limb is cut off
+  if (WoundTest() == 20 && g_testFrame == 250) Wounds_Test(who, 10, from, 0.25f + 0.05f * (GetTickCount() % 12));
   if (WoundTest() == 9 && g_testFrame >= 120 && g_testFrame < 120 + 35 && g_testFrame % 5 == 0) Wounds_Test(who, (g_testFrame - 120) / 5, from, 0.35f + 0.09f * ((g_testFrame - 120) / 5 % 6));
   if (WoundTest() == 10 && (g_testFrame == 120 || g_testFrame == 150 || g_testFrame == 180)) {
     who->attribute[0] = who->attribute[1] = 1000;
@@ -888,7 +919,13 @@ static int DrawVob(zCVob* vob, zTRenderContext& context) {
       Post_Crown(crown);
     }
   }
-  else { Post_Detail(depth > 0 ? 3 : -1, false); Post_Stuff(3); }
+  // people: cloth has a grain, and the shader leaves out their skin. Animals have hide in their pictures already
+  else {
+    const bool npc = depth > 0 && vob->type == zVOB_TYPE_NSC, human = npc && ((oCNpc*)vob)->IsHuman();
+    Post_Detail(depth > 0 && (!npc || human) ? 3 : -1, false);
+    Post_Stuff(npc ? 3.25f : 3.0f);
+    if (npc) Wounds_Track(vob);
+  }
   if (depth > 0) Post_Relief(depth * folds * g_set.relief, g_set.gloss, g_wetNow * 0.6f);
   // people within the reach of the detailed shadows
   const bool person = depth > 0 && depth < 1 && g_personShadows && FromCamera(vob) < 2600;
@@ -901,7 +938,7 @@ static int DrawVob(zCVob* vob, zTRenderContext& context) {
   }
   const bool body = depth > 0 && depth < 1 && vob->type == zVOB_TYPE_NSC;
   if (body) {
-    float wounds[24][4] = {};
+    float wounds[44][4] = {};
     bool dry = false;
     const int count = Wounds_Begin(vob, g_place, wounds, &dry);
     if (count > 0 || g_set.skin > 0) Post_Body(count, wounds, dry);
