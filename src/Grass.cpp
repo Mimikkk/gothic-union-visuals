@@ -25,7 +25,8 @@ struct Field { IDirect3DVertexBuffer9* buffer = nullptr; UINT tufts = 0, far_ = 
 // corners of two cards that cross, for so many tufts at once
 static const UINT kTogether = 8000;
 static IDirect3DIndexBuffer9* g_corners = nullptr;
-static std::unordered_map<unsigned, Field> g_fields;
+static std::unordered_map<unsigned, Field> g_fields, g_meadows;
+static const int kMeadows = 7;
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static unsigned g_world = 0;
 static const float kReach = 5600;
@@ -34,6 +35,8 @@ static IDirect3DTexture9* g_picture = nullptr;
 void Grass_Drop() {
   for (auto& f : g_fields) Drop(f.second.buffer);
   g_fields.clear();
+  for (auto& f : g_meadows) Drop(f.second.buffer);
+  g_meadows.clear();
   Drop(g_layout);
   Drop(g_picture);
   Drop(g_corners);
@@ -46,7 +49,7 @@ static float Chance() { g_seed = g_seed * 1664525u + 1013904223u; return (g_seed
 void Grass_Again(unsigned key) { const auto it = g_fields.find(key); if (it != g_fields.end()) it->second.ready = false; }
 // Growing the grass of a square takes up to 14 ms. The game only copies what is there, another thread does the rest
 struct GrassJob {
-  unsigned world, key; int cx, cz; float sea;
+  unsigned world, key; int cx, cz; float sea; bool coarse = false;
   std::vector<GrassGround> ground; std::vector<Standing> things; std::vector<RockFoot> feet;
   std::vector<GrassCorner> corners; UINT tufts = 0, far_ = 0;
 };
@@ -65,7 +68,7 @@ static void Grow(GrassJob& job) {
     const float a[3] = { g.p[1][0] - g.p[0][0], g.p[1][1] - g.p[0][1], g.p[1][2] - g.p[0][2] }, b[3] = { g.p[2][0] - g.p[0][0], g.p[2][1] - g.p[0][1], g.p[2][2] - g.p[0][2] };
     const float n[3] = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
     // one tuft for so many square cm
-    const float wanted = 0.5f * sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) / 390 * g.dense + rest;
+    const float wanted = 0.5f * sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) / (job.coarse ? 21000 : 390) * g.dense + rest;
     const int count = (int)wanted;
     rest = wanted - count;
     for (int i = 0; i < count && corners.size() < 480000; i++) {
@@ -90,7 +93,7 @@ static void Grow(GrassJob& job) {
       const DWORD tone = D3DCOLOR_COLORVALUE(g.color[0], g.color[1], g.color[2], std::clamp(light, 0.0f, 1.0f));
       for (int card = 0; card < 2; card++) for (DWORD corner = 0; corner < 4; corner++) {
         const DWORD way = (DWORD)(fmodf(turn / 6.2831853f + card * 0.27f, 1.0f) * 255);
-        corners.push_back({ at[0], at[1], at[2], D3DCOLOR_ARGB(0, way, (DWORD)(chance * 255), corner + 4 * which), tone });
+        corners.push_back({ at[0], at[1], at[2], D3DCOLOR_ARGB(job.coarse ? 255 : 0, way, (DWORD)(chance * 255), corner + 4 * (job.coarse ? which & 3 : which)), tone });
       }
     }
   }
@@ -123,16 +126,17 @@ static DWORD WINAPI GrassThread(void*) {
   }
 }
 // true: there is something to grow
-static bool Plant(Field& field, int cx, int cz) {
+static bool Plant(Field& field, int cx, int cz, bool coarse = false) {
   Watch watch("grass");
   field.ready = true;
   auto job = std::make_unique<GrassJob>();
   job->world = g_world; job->cx = cx; job->cz = cz; job->sea = Scene_Sea();
   job->key = (unsigned)(cx + 32768) << 16 | (unsigned)(cz + 32768) & 0xFFFF;
   Scene_Grass(cx, cz, job->ground);
-  if (const auto* feet = Rock_Feet(job->key)) job->feet = *feet;
+  job->coarse = coarse;
+  if (const auto* feet = Rock_Feet(job->key); feet && !coarse) job->feet = *feet;
   if (job->ground.empty() && job->feet.empty()) { Drop(field.buffer); field.tufts = field.far_ = 0; return false; }
-  if (!job->ground.empty()) Scene_Standing(cx, cz, job->things);
+  if (!job->ground.empty() && !coarse) Scene_Standing(cx, cz, job->things);
   { std::lock_guard<std::mutex> hold(g_lock); g_todo.push_back(std::move(job)); }
   g_more.notify_one();
   return true;
@@ -172,7 +176,7 @@ bool Grass_Near(IDirect3DDevice9* device, const Place& place) {
   // one in each picture
   std::unique_ptr<GrassJob> grown;
   { std::lock_guard<std::mutex> hold(g_lock); if (!g_done.empty()) { grown = std::move(g_done.front()); g_done.pop_front(); } }
-  if (grown && grown->world == world) { const auto it = g_fields.find(grown->key); if (it != g_fields.end()) Upload(device, it->second, *grown); }
+  if (grown && grown->world == world) { auto& all = grown->coarse ? g_meadows : g_fields; const auto it = all.find(grown->key); if (it != all.end()) Upload(device, it->second, *grown); }
   bool any = false, made = false;
   for (int ring = 0; ring <= 2; ring++) for (int x = cx - ring; x <= cx + ring; x++) for (int z = cz - ring; z <= cz + ring; z++) {
     if (std::max(abs(x - cx), abs(z - cz)) != ring) continue;
@@ -181,7 +185,17 @@ bool Grass_Near(IDirect3DDevice9* device, const Place& place) {
     if (!f.ready && !made && !Memory_Tight()) made = Plant(f, x, z);
     any |= f.buffer != nullptr;
   }
-  return any;
+  // the meadows in the distance
+  for (auto it = g_meadows.begin(); it != g_meadows.end();) {
+    const int x = (int)(it->first >> 16) - 32768, z = (int)(it->first & 0xFFFF) - 32768;
+    if (std::max(abs(x - cx), abs(z - cz)) > kMeadows + 1) { Drop(it->second.buffer); it = g_meadows.erase(it); } else ++it;
+  }
+  for (int ring = 1; ring <= kMeadows && !made; ring++) for (int x = cx - ring; x <= cx + ring && !made; x++) for (int z = cz - ring; z <= cz + ring && !made; z++) {
+    if (std::max(abs(x - cx), abs(z - cz)) != ring) continue;
+    Field& f = g_meadows[(unsigned)(x + 32768) << 16 | (unsigned)(z + 32768) & 0xFFFF];
+    if (!f.ready && !Memory_Tight()) made = Plant(f, x, z, true);
+  }
+  return any || !g_meadows.empty();
 }
 
 void Grass_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, float strength) {
@@ -233,6 +247,14 @@ void Grass_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DP
       const UINT count = std::min(kTogether, all - from);
       device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, from * 8, 0, count * 8, 0, count * 4);
     }
+  }
+  for (auto& f : g_meadows) {
+    if (!f.second.buffer) continue;
+    const float mx = ((int)(f.first >> 16) - 32768 + 0.5f) * kCell - at[0], mz = ((int)(f.first & 0xFFFF) - 32768 + 0.5f) * kCell - at[2];
+    // behind the camera, or nearer than where they begin
+    if (mx * place.world[0][2] + mz * place.world[2][2] < -2200 - 3000 * fabsf(place.world[1][2]) || mx * mx + mz * mz > 23000.0f * 23000.0f) continue;
+    device->SetStreamSource(0, f.second.buffer, 0, sizeof(GrassCorner));
+    for (UINT from = 0; from < f.second.tufts; from += kTogether) { const UINT count = std::min(kTogether, f.second.tufts - from); device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, from * 8, 0, count * 8, 0, count * 4); }
   }
 }
 

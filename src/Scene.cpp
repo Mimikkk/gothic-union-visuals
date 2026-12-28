@@ -802,6 +802,34 @@ bool Scene_BestPlace(int kind, int number, float at[3]) {
   Log("TEST place %d of kind %d: square %d %d, %.0f m2, %.0f %.0f %.0f", number, kind, all[number].x, all[number].z, all[number].much, at[0], at[1], at[2]);
   return best < 1e17f;
 }
+bool Scene_CopyGround(int x, int z, std::vector<GroundTriangle>& out) {
+  out.clear();
+  bool any = false;
+  for (int i = x - 1; i <= x + 1; i++) for (int j = z - 1; j <= z + 1; j++) {
+    const auto cell = g_cells.find(Key(i, j));
+    if (cell == g_cells.end()) continue;
+    const bool mine = i == x && j == z;
+    for (zCPolygon* p : cell->second) {
+      if (p->flags.sectorPoly || p->lightmap || !p->feature || !p->material || !p->material->texture || fabsf(p->polyPlane.normal[1]) < 0.62f || HasHoles(p->material) || IsRock(p->material)) continue;
+      const Growth grows = Dense(p->material);
+      const Strewn s = Lies(p->material);
+      if (grows.dense <= 0 && s.stones <= 0 && s.leaves <= 0) continue;
+      const int kind = grows.dense > 0 || s.leaves > 0.4f ? 0 : s.stones < 0.6f ? 1 : 2;
+      any |= mine;
+      for (int k = 2; k < p->polyNumVert; k++) {
+        GroundTriangle t{};
+        int n = 0;
+        for (int v : { 0, k - 1, k }) {
+          for (int c = 0; c < 3; c++) t.p[n][c] = p->vertex[v]->position[c];
+          t.p[n][3] = p->feature[v]->texu; t.p[n][4] = p->feature[v]->texv; t.light[n++] = p->feature[v]->lightStat.r / 255.0f;
+        }
+        t.picture = p->material->texture; t.kind = kind; t.mine = mine;
+        out.push_back(t);
+      }
+    }
+  }
+  return any;
+}
 float Scene_Low(const float at[3]) {
   // for each square once: the height below which a quarter of its ground lies
   static std::unordered_map<unsigned, float> known;
