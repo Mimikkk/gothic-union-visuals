@@ -49,8 +49,8 @@ static IDirect3DSurface9* g_manySamples = nullptr;
 static bool IsOurDepth(IDirect3DSurface9* s) { return s && s == (g_manySamples ? g_manySamples : g_depthSurface); }
 static IDirect3DVertexShader9* g_vs = nullptr;
 // the others besides VS
-static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock", "VS_Plant", "VS_WorldLeaf", "VS_Wall", "VS_Fall", "VS_Mist", "VS_Clutter" };
-enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, VS_ROCK, VS_PLANT, VS_WORLDLEAF, VS_WALL, VS_FALL, VS_MIST, VS_CLUTTER, MORE_VS };
+static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock", "VS_Plant", "VS_WorldLeaf", "VS_Wall", "VS_Fall", "VS_Mist", "VS_Clutter", "VS_Ground" };
+enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, VS_ROCK, VS_PLANT, VS_WORLDLEAF, VS_WALL, VS_FALL, VS_MIST, VS_CLUTTER, VS_GROUND, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
 static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Fall", "PS_Wall", "PS_Around", "PS_Mist", "PS_Body", "PS_Clutter", "PS_Fog" };
 enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, FALL, WALL, AROUND, MIST, BODY, CLUTTER, FOG, SHADERS };
@@ -384,6 +384,7 @@ static int g_aroundNow = 0;
 static float g_aroundCenter[4] = {};
 static IDirect3DBaseTexture9* g_put[3] = {};
 static int g_putCount = 0;
+static bool g_leafNow = false;
 static bool ReliefOn() {
   DWORD blend = 0, test = 0, op = 0, next = 0, last = 0, fvf = 0;
   g_device->GetRenderState(D3DRS_ALPHABLENDENABLE, &blend);
@@ -408,6 +409,7 @@ static bool ReliefOn() {
   bool on = false;
   if (base && base->GetType() == D3DRTYPE_TEXTURE) {
     auto* texture = (IDirect3DTexture9*)base;
+    g_leafNow = leaf;
     if (leaf) {
       Kind(1);
       g_putCount = 0;
@@ -460,19 +462,40 @@ static void ReliefOff() {
   for (int i = 0; i < g_putCount; i++) { g_device->SetTexture(i, g_put[i]); if (g_put[i]) g_put[i]->Release(); g_put[i] = nullptr; }
   g_putCount = 0;
 }
+// the same with finer triangles
+static bool Rounded(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, bool indexed, INT base, UINT start, UINT count) {
+  if (Round_Level() <= 0 || g_leafNow) return false;
+  const void* points = nullptr, * corners = nullptr;
+  UINT many = 0, triangles = 0;
+  if (!Round_Make(device, type, indexed, base, start, count, &points, &corners, &many, &triangles)) return false;
+  // drawing from memory takes away what the game has set
+  IDirect3DVertexBuffer9* vb = nullptr;
+  IDirect3DIndexBuffer9* ib = nullptr;
+  UINT offset = 0, stride = 0;
+  device->GetStreamSource(0, &vb, &offset, &stride);
+  device->GetIndices(&ib);
+  const HRESULT hr = device->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, many, triangles, corners, D3DFMT_INDEX32, points, 32);
+  device->SetStreamSource(0, vb, offset, stride);
+  device->SetIndices(ib);
+  Drop(vb);
+  Drop(ib);
+  return SUCCEEDED(hr);
+}
 static const Place* g_person = nullptr;
 
 void Post_Person(bool on, const Place* place) { g_person = on && !g_is11 && !g_broken && g_device && g_vs ? place : nullptr; }
 static HRESULT WINAPI Draw_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, UINT start, UINT count) {
   const bool on = g_reliefDepth > 0 && device == g_device && ReliefOn();
-  const HRESULT hr = Hook_Draw(device, type, start, count);
+  HRESULT hr = S_OK;
+  if (!on || !Rounded(device, type, false, 0, start, count)) hr = Hook_Draw(device, type, start, count);
   if (on) ReliefOff();
   if (g_person && device == g_device && Shadow_PersonBegin(device, *g_person)) { Hook_Draw(device, type, start, count); Shadow_PersonEnd(device); }
   return hr;
 }
 static HRESULT WINAPI DrawIndexed_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, INT base, UINT lowest, UINT vertices, UINT start, UINT count) {
   const bool on = g_reliefDepth > 0 && device == g_device && ReliefOn();
-  const HRESULT hr = Hook_DrawIndexed(device, type, base, lowest, vertices, start, count);
+  HRESULT hr = S_OK;
+  if (!on || !Rounded(device, type, true, base, start, count)) hr = Hook_DrawIndexed(device, type, base, lowest, vertices, start, count);
   if (on) ReliefOff();
   if (g_person && device == g_device && Shadow_PersonBegin(device, *g_person)) { Hook_DrawIndexed(device, type, base, lowest, vertices, start, count); Shadow_PersonEnd(device); }
   return hr;
@@ -574,6 +597,7 @@ static void DropTextures() {
   Litter_Drop();
   Clutter_Drop();
   Waves_Drop();
+  Ground_Drop();
   Drop(g_fogMap);
   Rock_Drop();
   Sparks_Drop();
@@ -1086,7 +1110,7 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
   Watch watch("grass, litter, rock");
   // caves have clutter too, but nothing else of this
   const bool outdoors = place.rain[3] >= 0.02f;
-  if ((g_set.grass <= 0 && g_set.litter <= 0 && g_set.rocks <= 0 && g_set.clutter <= 0 && g_set.life <= 0) || Post_ShowShade() || !g_depthSurface) return;
+  if ((g_set.grass <= 0 && g_set.litter <= 0 && g_set.rocks <= 0 && g_set.clutter <= 0 && g_set.life <= 0 && g_set.ground <= 0) || Post_ShowShade() || !g_depthSurface) return;
   IDirect3DSurface9* depth = nullptr;
   g_device->GetDepthStencilSurface(&depth);
   const bool ours = IsOurDepth(depth);
@@ -1096,7 +1120,8 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
   const bool clutter = ours && g_noise && (g_set.clutter > 0 || g_set.life > 0) && (Clutter_Near(g_device, place) || outdoors);
   // the noise is made by the first picture
   const bool rock = ours && outdoors && g_fastRelief && g_noise && g_set.rocks > 0 && Rock_Near(g_device, place);
-  if ((!grass && !litter && !rock && !clutter) || FAILED(g_device->CreateStateBlock(D3DSBT_ALL, &before))) return;
+  const bool ground = ours && outdoors && g_fastRelief && g_noise && g_set.ground > 0 && g_set.relief > 0 && Ground_Near(g_device, place);
+  if ((!grass && !litter && !rock && !clutter && !ground) || FAILED(g_device->CreateStateBlock(D3DSBT_ALL, &before))) return;
   const bool began = SUCCEEDED(Hook_BeginScene(g_device));
   SeeDepth();
   const DWORD states[][2] = { { D3DRS_ZENABLE, TRUE }, { D3DRS_ZWRITEENABLE, TRUE }, { D3DRS_ZFUNC, (DWORD)(g_reverse[0] > 0 ? D3DCMP_GREATEREQUAL : D3DCMP_LESSEQUAL) }, { D3DRS_ALPHABLENDENABLE, FALSE }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE },
@@ -1114,6 +1139,14 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
     Rock_Draw(g_device, g_moreVs[VS_ROCK], g_ps[RELIEFFAST], g_moreVs[VS_WALL], g_ps[WALL], g_noise, eye, place, std::min(g_set.rocks, 1.5f), (int)view.Height);
     Profile_Mark("rock");
     g_device->SetTexture(5, g_detail[0]);
+  }
+  if (ground) {
+    Post_Cliff(place);
+    g_device->SetTexture(D3DVERTEXTEXTURESAMPLER0, g_noise);
+    Ground_Draw(g_device, g_moreVs[VS_GROUND], g_ps[RELIEFFAST], eye, place, std::min(g_set.ground, 1.6f));
+    g_device->SetPixelShaderConstantF(3, &eye.nearest, 1);
+    Profile_Mark("ground");
+    if (g_detail[0]) g_device->SetTexture(5, g_detail[0]);
   }
   if (litter) {
     Litter_Draw(g_device, g_moreVs[VS_LITTER], g_ps[LITTER], eye, place);

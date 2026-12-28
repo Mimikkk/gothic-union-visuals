@@ -600,7 +600,10 @@ void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0
   // meadows are not even: high here, low there
   float2 q = root.xz / 520;
   float patch_ = 0.5 + 0.5 * sin(q.x + 1.7 * sin(q.y * 0.7)) * sin(q.y * 1.3 + 1.1 * sin(q.x * 0.9));
-  float high = (kind == 1 ? 72 : kind == 2 ? 50 : kind == 3 ? 58 : kind == 4 ? 84 : kind == 5 ? 60 : kind == 6 ? 56 : kind == 7 ? 98 : 50) * (kind > 3.5 ? lerp(0.45, 1.25, k.z) : lerp(0.48, 1.30, k.z)) * lerp(0.60, 1.25, patch_) * GrassSet.y * small * (1 - 0.38 * GrassSet.z), wide = high * 0.56;
+  // meadows in the distance: few wide tufts, and only where the fine grass has ended
+  float wide_ = pack.a > 0.5 ? 1 : 0;
+  if (wide_ > 0) small = saturate((away - GrassSet.x * 0.55) / 1200) * saturate((1 - away / (20500 * (0.6 + 0.4 * chance))) * 4);
+  float high = (1 + 0.45 * wide_) * (kind == 1 ? 72 : kind == 2 ? 50 : kind == 3 ? 58 : kind == 4 ? 84 : kind == 5 ? 60 : kind == 6 ? 56 : kind == 7 ? 98 : 50) * (kind > 3.5 ? lerp(0.45, 1.25, k.z) : lerp(0.48, 1.30, k.z)) * lerp(0.60, 1.25, patch_) * GrassSet.y * small * (1 - 0.38 * GrassSet.z), wide = high * (0.56 + 1.5 * wide_);
   float s, co;
   sincos(angle, s, co);
   float3 w = root.xyz + float3(co, 0, s) * k.x * wide;
@@ -622,7 +625,9 @@ void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0
   float3 p = FromWorld(w - eye);
   float A = View.y / (View.y - View.x);
   // one that has sunk is not drawn
-  o = small <= 0 || FromWorld(root.xyz - eye).z < 5 ? float4(0, 0, -2, 1) : Seat(float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z));
+  // the ground below may have been lifted a little, see VS_Ground
+  float over = 11 * saturate(2.4 - away / 1100);
+  o = small <= 0 || FromWorld(root.xyz - eye).z < 5 ? float4(0, 0, -2, 1) : Seat(float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A * p.z / max(p.z - over, View.x * 0.5), p.z));
   // two rows of four pictures
   float row = kind > 3.5 ? 1 : 0;
   t = float4((kind - row * 4 + lerp(0.012, 0.988, k.x * 0.5 + 0.5)) / 4, (row + 1 - k.y * 0.985) * 0.5, k.y, p.z);
@@ -650,6 +655,10 @@ float4 PS_Grass(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float2 at : VPOS) : 
   return float4(color, 1);
 }
 
+float4 CloserThan(float3 p, float cm) {
+  float A = View.y / (View.y - View.x);
+  return Seat(float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A * p.z / max(p.z - cm, View.x * 0.5), p.z));
+}
 // Stones and leaves on the ground, see LitterPoint in Litter.cpp
 void VS_Litter(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLOR2, float4 tone : COLOR0, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 c : TEXCOORD1, out float3 w : TEXCOORD2, out float3 n : TEXCOORD3) {
   float3 eye = float3(World[0].w, World[1].w, World[2].w);
@@ -658,7 +667,8 @@ void VS_Litter(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLOR
   float3 p = FromWorld(w - eye);
   float A = View.y / (View.y - View.x);
   // (never leave out single corners: the triangle would reach over half of the screen)
-  o = Seat(float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z));
+  // the ground below may have been lifted a little, see VS_Ground
+  o = CloserThan(p, 9 * saturate(2.4 - away / 1100));
   n = turned.rgb * 2 - 1;
   // for a stone x is the height above the ground
   t = float4(what.b > 0.5 ? what.r * 2 - 1 : turned.a * 2 - 1, what.g * 2 - 1, what.b, away);
@@ -762,11 +772,11 @@ void VS_Clutter(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLO
   float3 p = FromWorld(w - eye);
   float A = View.y / (View.y - View.x), away = length(p);
   // whole things have gone before the end: the pixel shader has dissolved them
-  o = gone ? float4(0, 0, -2, 1) : Seat(float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z));
+  o = gone ? float4(0, 0, -2, 1) : kind == 13 ? CloserThan(p, 9) : Seat(float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z));
   t = float4(what.rg * 2 - 1, kind, away);
   float3 light = InShade(tone.a);
   float3 plain = tone.rgb;
-  if (kind > 0.5 && kind < 5.5) { plain = lerp(plain, dot(plain, kLight) * float3(1.16, 1.0, 0.52), 0.55) * lerp(float3(1.12, 0.94, 0.75), float3(0.92, 1.02, 0.92), 0.5 + 0.5 * sin(at.x / 430 + 1.3 * sin(at.z / 370))); plain = lerp(plain, float3(0.30, 0.17, 0.06) * (0.7 + 0.6 * own), 0.75 * step(0.88, frac(own * 9.7))); }
+  if (kind > 0.5 && kind < 4.5) { plain = lerp(plain, dot(plain, kLight) * float3(1.16, 1.0, 0.52), 0.55) * lerp(float3(1.12, 0.94, 0.75), float3(0.92, 1.02, 0.92), 0.5 + 0.5 * sin(at.x / 430 + 1.3 * sin(at.z / 370))); plain = lerp(plain, float3(0.30, 0.17, 0.06) * (0.7 + 0.6 * own), 0.75 * step(0.88, frac(own * 9.7))); }
   c = float4(plain * light, own);
   n.w = kind > 12.5 && kind < 14.5 ? turned.a : saturate(dot(light, kLight) * 1.6);
 }
@@ -959,6 +969,22 @@ float4 PS_Mist(float4 t : TEXCOORD0, float4 p : TEXCOORD1, float4 w : TEXCOORD2)
 // how high in cm, 1 = a roof, pixels of the height map
 float4 WallSet : register(c76);
 #ifdef VERTEX
+// The ground close to the camera, see Ground.cpp. set: r = how far it may be lifted, a = light
+float GroundBump(float2 w) { return saturate(Noises(w / 205).x * 0.60 + Noises(w / 83 + 9.3).x * 0.40); }
+void VS_Ground(float3 at : POSITION, float2 u : TEXCOORD0, float4 set : COLOR0, out float4 o : POSITION, out float4 light : COLOR0, out float2 uv : TEXCOORD0, out float3 p : TEXCOORD1, out float3 round_ : TEXCOORD2) {
+  float3 eye = float3(World[0].w, World[1].w, World[2].w);
+  float away = length(at - eye), much = WallSet.x * set.r * saturate(2.4 - away / 1100);
+  // feet and things press it down
+  for (int i = 0; i < 24; i++) { float l = length(at.xz - Feet[i].xz); if (Feet[i].w > 1 && abs(at.y - Feet[i].y) < 120) much *= smoothstep(0.45, 1.25, l / max(Feet[i].w, 1)); }
+  float h = GroundBump(at.xz), hx = GroundBump(at.xz + float2(14, 0)), hz = GroundBump(at.xz + float2(0, 14));
+  p = FromWorld(at + float3(0, h * much, 0) - eye);
+  o = Closer(p, 0.3 + p.z * 0.0007);
+  // sun and lamps see the bumps
+  round_ = FromWorld(normalize(float3((h - hx) * much / 14, 1, (h - hz) * much / 14))) * (much > 0.01 ? 1 : 0);
+  uv = u;
+  // hollows get less of the sky
+  light = float4(lerp(GrassLight[0].rgb, GrassLight[1].rgb, set.a) * lerp(1, 0.80 + 0.36 * h, saturate(much / 5)), 1);
+}
 // Walls, roofs and beams: the height map of their picture moves the corners
 sampler WallHeights : register(s1);
 void VS_Wall(float2 k : POSITION, float3 p1 : TEXCOORD0, float2 u1 : TEXCOORD1, float4 n1 : COLOR0, float3 p2 : TEXCOORD2, float2 u2 : TEXCOORD3, float4 n2 : COLOR1, float3 p3 : TEXCOORD4, float2 u3 : TEXCOORD5, float4 n3 : COLOR2, float4 rim : COLOR3, float4 room : COLOR4,

@@ -84,6 +84,8 @@ static const Entry kEntries[] = {
   P("Clutter", clutter, "Undergrowth", "Runo i drobiazgi", "Ferns, bushes, mushrooms, ivy, reeds, dripstone, footprints", "Paprocie, krzewy, grzyby, bluszcz, trzcina, stalaktyty, ślady stóp"),
   P("Life", life, "Small animals", "Drobne zwierzęta", "Butterflies, dragonflies, birds, fish and flies", "Motyle, ważki, ptaki, ryby i muchy"),
   P("RockShape", rocks, "Shape of rocks", "Kształt skał", "Cliffs, walls and roofs are not flat any more", "Skały, mury i dachy nie są już płaskie"),
+  P("GroundShape", ground, "Shape of the ground", "Kształt terenu", "Meadows, sand and paths have bumps and hollows", "Łąki, piasek i ścieżki mają garby i dołki"),
+  P("RoundBodies", round, "Rounder bodies", "Gładsze postacie i pnie", "People, animals and trunks close by lose their corners", "Ludzie, zwierzęta i pnie z bliska tracą kanty"),
   P("Relief", relief, "Relief", "Wypukłość tekstur", "Stones, planks and ground get depth", "Kamienie, deski i ziemia mają głębię"),
   P("SurfaceDetail", detail, "Surface detail", "Drobna faktura", "Fine grain of stone, wood and soil from close by", "Drobna faktura kamienia, drewna i ziemi z bliska"),
   P("Gloss", gloss, "Gloss", "Połysk", "Metal and wet stone shine a little", "Metal i mokry kamień lekko błyszczą"),

@@ -50,6 +50,9 @@ namespace ENGINE {
   struct Trunk { float x, y, z, wide; };
   struct ClutterSource { std::vector<SoilTriangle> all; std::vector<Trunk> trunks; float sea = -1e6f; };
   bool Scene_CopyClutter(int x, int z, ClutterSource& out);
+  // ground outdoors with its picture: a square and, for the borders, what lies around it (mine = false). kind: 0 grass and forest, 1 sand and earth, 2 paths
+  struct GroundTriangle { float p[3][5], light[3]; const void* picture; int kind; bool mine; };
+  bool Scene_CopyGround(int x, int z, std::vector<GroundTriangle>& out);
   // for tests: a place with much of one kind of soil (the number-th best square)
   bool Scene_BestPlace(int kind, int number, float at[3]);
   // the height of the low land around a place: where fog collects

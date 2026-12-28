@@ -95,6 +95,8 @@ static void ReadSettings() {
   g_wanted.materials = percent("Materials");
   g_wanted.contact = percent("ContactShadows");
   g_wanted.fog = percent("ValleyFog");
+  g_wanted.ground = percent("GroundShape");
+  g_wanted.round = percent("RoundBodies");
   g_wanted.waves = percent("Waves");
   g_wanted.clutter = percent("Clutter");
   g_wanted.life = percent("Life");
@@ -903,7 +905,9 @@ static int DrawVob(zCVob* vob, zTRenderContext& context) {
     const int count = Wounds_Begin(vob, g_place, wounds, &dry);
     if (count > 0 || g_set.skin > 0) Post_Body(count, wounds, dry);
   }
+  if (g_set.round > 0 && (body || tree)) { const float far_ = FromCamera(vob) / std::max(g_set.round, 0.25f); Post_Round(tree ? (far_ < 1500 ? 1 : 0) : far_ < 450 ? 2 : far_ < 1700 ? 1 : 0); }
   const int result = Hook_VobRender(vob, context);
+  Post_Round(0);
   if (body) { Wounds_End(); Post_Body(-1, nullptr, false); }
   if (plant) Post_Plant(nullptr, 0, false);
   if (person) Post_Person(false, nullptr);

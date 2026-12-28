@@ -54,6 +54,15 @@ namespace ENGINE {
   void Litter_Fall(IDirect3DDevice9* device, IDirect3DVertexShader9* vs);
   void Litter_Drop();
 
+  // Ground.cpp: bumps and hollows close to the camera
+  bool Ground_Near(IDirect3DDevice9* device, const Place& place);
+  void Ground_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, float strength);
+  void Ground_Drop();
+
+  // Round.cpp: rounder people, animals and trunks
+  int Round_Level();
+  bool Round_Make(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, bool indexed, INT base, UINT start, UINT count, const void** points, const void** corners, UINT* pointCount, UINT* triangles);
+
   // Waves.cpp: open water, and rings around whoever is in it
   struct WaterSplash { float at[3], own, age, much; };
   void Waves_Update(IDirect3DDevice9* device, const Place& place, float sea, float lake, float rain);
