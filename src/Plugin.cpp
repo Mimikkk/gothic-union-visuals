@@ -92,6 +92,8 @@ static void ReadSettings() {
   g_wanted.relief = percent("Relief");
   g_wanted.gloss = percent("Gloss");
   g_wanted.skin = percent("Skin");
+  g_wanted.clutter = percent("Clutter");
+  g_wanted.life = percent("Life");
   g_wanted.wounds = percent("Wounds");
   g_wanted.sunShadows = percent("SunShadows");
   g_wanted.inside = percent("InsideLight");
@@ -214,6 +216,14 @@ static bool StillCamera(zMAT4& m) {
   return true;
 }
 // ZVISUALS_TAKE=<pictures>: the player takes something every two seconds, and so many pictures are saved one by one
+// ZVISUALS_GO=<kind of soil>,<number>: the hero goes to such a place (0 forest, 1 meadow, 4 walls, 5 rock and caves, 6 shore of a lake)
+static void GoTest() {
+  static int kind = -1, number = 0;
+  static const bool on = [] { char v[16] = {}; return GetEnvironmentVariableA("ZVISUALS_GO", v, sizeof(v)) > 0 && sscanf(v, "%d,%d", &kind, &number) > 0; }();
+  if (!on || g_testFrame != 12 || !oCNpc::player || !oCNpc::player->homeWorld) return;
+  float at[3] = {};
+  if (Scene_BestPlace(kind, number, at)) { zVEC3 to(at[0], at[1] + 100, at[2]); oCNpc::player->ResetPos(to); }
+}
 static int WoundTest() { static const int k = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_WOUND", v, sizeof(v)) > 0 ? atoi(v) : -1; }(); return k; }
 // ZVISUALS_WOUND=<kind of wound, 9 = one of each>, ZVISUALS_WHO=<instance>: such an animal appears, is hurt, and the camera stays beside it.
 // 10 = the engine itself hurts it, with a blade, fire and an arrow
@@ -462,7 +472,7 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   }
   zMAT4 seen{};
   zCVob* const still = !eyes && TestHour() >= 0 && ogame && world == ogame->GetGameWorld() ? camera.connectedVob : nullptr;
-  if (still) { seen = still->trafoObjToWorld; StillCamera(still->trafoObjToWorld); WoundCamera(still->trafoObjToWorld); }
+  if (still) { seen = still->trafoObjToWorld; GoTest(); StillCamera(still->trafoObjToWorld); WoundCamera(still->trafoObjToWorld); }
   struct Back { zCVob* v; zMAT4& m; ~Back() { if (v) v->trafoObjToWorld = m; } } back{ still, seen };
   const bool ours = g_set.shader && ogame && world == ogame->GetGameWorld();
   if (ours) {

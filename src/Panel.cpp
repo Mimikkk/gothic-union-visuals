@@ -78,6 +78,8 @@ static const Entry kEntries[] = {
   T("Ground and surfaces", "Ziemia i powierzchnie"),
   P("Grass", grass, "Grass", "Trawa", "Grass and plants on the ground", "Trawa i rośliny na ziemi"),
   P("GroundCover", litter, "Stones and leaves", "Kamyki i liście", "Small stones and leaves on the ground", "Małe kamienie i liście na ziemi"),
+  P("Clutter", clutter, "Undergrowth", "Runo i drobiazgi", "Ferns, bushes, mushrooms, ivy, reeds, dripstone, footprints", "Paprocie, krzewy, grzyby, bluszcz, trzcina, stalaktyty, ślady stóp"),
+  P("Life", life, "Small animals", "Drobne zwierzęta", "Butterflies, dragonflies, birds, fish and flies", "Motyle, ważki, ptaki, ryby i muchy"),
   P("RockShape", rocks, "Shape of rocks", "Kształt skał", "Cliffs, walls and roofs are not flat any more", "Skały, mury i dachy nie są już płaskie"),
   P("Relief", relief, "Relief", "Wypukłość tekstur", "Stones, planks and ground get depth", "Kamienie, deski i ziemia mają głębię"),
   P("SurfaceDetail", detail, "Surface detail", "Drobna faktura", "Fine grain of stone, wood and soil from close by", "Drobna faktura kamienia, drewna i ziemi z bliska"),

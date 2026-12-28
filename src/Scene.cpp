@@ -717,6 +717,148 @@ int Scene_Feet(const float eye[3], float out[8][4], float speed[8]) {
   return count;
 }
 
+bool Scene_CopyClutter(int x, int z, ClutterSource& out) {
+  out = {};
+  out.sea = Scene_Sea();
+  const auto cell = g_cells.find(Key(x, z));
+  auto add = [&](zCPolygon* p, int kind) {
+    const zCOLOR color = p->material->color;
+    SoilTriangle g{ {}, { p->polyPlane.normal[0], p->polyPlane.normal[1], p->polyPlane.normal[2] }, { 1, 1, 1 }, { color.r / 255.0f, color.g / 255.0f, color.b / 255.0f }, kind };
+    for (int i = 2; i < p->polyNumVert; i++) {
+      int n = 0;
+      for (int k : { 0, i - 1, i }) { for (int c = 0; c < 3; c++) g.p[n][c] = p->vertex[k]->position[c]; if (p->feature && p->feature[k]) g.light[n] = p->feature[k]->lightStat.r / 255.0f; n++; }
+      out.all.push_back(g);
+    }
+  };
+  if (cell != g_cells.end()) for (zCPolygon* p : cell->second) {
+    if (HasHoles(p->material)) continue;
+    const float up = fabsf(p->polyPlane.normal[1]);
+    const Growth grows = Dense(p->material);
+    const Strewn s = Lies(p->material);
+    const bool rock = IsRock(p->material);
+    const int wall = WallOf(p->material);
+    int kind = SOIL_COVER;
+    if (up > 0.70f && !p->flags.sectorPoly && !rock && (s.leaves > 0.4f || grows.forest)) kind = SOIL_FOREST;
+    else if (up > 0.70f && !p->flags.sectorPoly && !rock && grows.dense > 0.3f) kind = SOIL_GRASS;
+    else if (up > 0.80f && !p->flags.sectorPoly && !rock && s.stones > 0) { const zSTRING name = p->material->texture->GetObjectName(); const char* t = name.ToChar(); kind = t && (strstr(t, "SAND") || strstr(t, "STRAND") || strstr(t, "BEACH")) ? SOIL_SAND : SOIL_OTHER; }
+    else if (up < 0.45f && !p->flags.sectorPoly && wall != SHAPE_NONE && wall != SHAPE_ROOF) kind = SOIL_WALL;
+    else if (rock || (wall == SHAPE_NONE && s.stones > 0.05f)) kind = SOIL_ROCK;
+    if (kind == SOIL_COVER && up < 0.45f) continue;
+    add(p, kind);
+  }
+  const auto water = g_waters.find(Key(x, z));
+  if (water != g_waters.end()) for (zCPolygon* p : water->second) if (fabsf(p->polyPlane.normal[1]) > 0.98f) add(p, SOIL_WATER);
+  if (ogame && ogame->GetGameWorld() && ogame->GetGameWorld()->bspTree.bspRoot) {
+    static zCArray<zCVob*> found;
+    found.EmptyList();
+    zTBBox3D box;
+    box.mins = zVEC3(x * kCell, -1e6f, z * kCell);
+    box.maxs = zVEC3((x + 1) * kCell, 1e6f, (z + 1) * kCell);
+    ogame->GetGameWorld()->bspTree.bspRoot->CollectVobsInBBox3D(found, box);
+    for (int i = 0; i < found.GetNum(); i++) {
+      zCVob* v = found[i];
+      if (!v || !v->visual || v->type == zVOB_TYPE_ITEM || v->type == zVOB_TYPE_NSC || v->bbox3D.maxs[1] - v->bbox3D.mins[1] < 450) continue;
+      auto* mesh = zDYNAMIC_CAST<zCProgMeshProto>(v->visual);
+      bool leaves = false;
+      if (mesh) for (int s = 0; s < mesh->numSubMeshes; s++) leaves |= HasHoles(mesh->subMeshList[s].material);
+      const zVEC3 at = v->GetPositionWorld();
+      if (leaves && at[0] >= x * kCell && at[0] < (x + 1) * kCell && at[2] >= z * kCell && at[2] < (z + 1) * kCell) out.trunks.push_back({ at[0], v->bbox3D.mins[1], at[2], std::clamp((v->bbox3D.maxs[1] - v->bbox3D.mins[1]) * 0.025f, 12.0f, 45.0f) });
+    }
+  }
+  return !out.all.empty();
+}
+bool Scene_BestPlace(int kind, int number, float at[3]) {
+  struct Found { float much; int x, z; };
+  std::vector<Found> all;
+  ClutterSource s;
+  auto big = [](const SoilTriangle& t) { const float ax = t.p[1][0] - t.p[0][0], ay = t.p[1][1] - t.p[0][1], az = t.p[1][2] - t.p[0][2], bx = t.p[2][0] - t.p[0][0], by = t.p[2][1] - t.p[0][1], bz = t.p[2][2] - t.p[0][2]; const float x = ay * bz - az * by, y = az * bx - ax * bz, z = ax * by - ay * bx; return sqrtf(x * x + y * y + z * z) / 20000; };
+  for (auto& c : g_cells) {
+    const int x = (int)(c.first >> 16) - 32768, z = (int)(c.first & 0xFFFF) - 32768;
+    if (!Scene_CopyClutter(x, z, s)) continue;
+    float much = 0, wet = 0;
+    for (const auto& t : s.all) { if (t.kind == kind || (kind == SOIL_WATER && t.kind == SOIL_GRASS)) much += big(t); if (t.kind == SOIL_WATER && fabsf(t.p[0][1] - s.sea) > 5) wet += big(t); }
+    if (kind == SOIL_FOREST) much *= 1 + 0.15f * s.trunks.size();
+    if (kind == SOIL_WATER) much = std::min(much, wet);
+    all.push_back({ much, x, z });
+  }
+  std::sort(all.begin(), all.end(), [](const Found& a, const Found& b) { return a.much > b.much; });
+  if (number >= (int)all.size()) return false;
+  Scene_CopyClutter(all[number].x, all[number].z, s);
+  // on the ground, close to the middle, or in front of the wall
+  const float mx = (all[number].x + 0.5f) * kCell, mz = (all[number].z + 0.5f) * kCell;
+  float best = 1e18f;
+  for (const auto& t : s.all) {
+    if (kind == SOIL_WALL ? t.kind == SOIL_WALL || t.kind == SOIL_COVER || t.kind == SOIL_WATER || t.kind == SOIL_ROCK : kind == SOIL_WATER ? t.kind != SOIL_GRASS && t.kind != SOIL_OTHER && t.kind != SOIL_SAND : t.kind != kind) continue;
+    float q[3] = {};
+    for (int c = 0; c < 3; c++) q[c] = (t.p[0][c] + t.p[1][c] + t.p[2][c]) / 3;
+    float d = (q[0] - mx) * (q[0] - mx) + (q[2] - mz) * (q[2] - mz);
+    if (kind == SOIL_WATER) { d = 1e17f; for (const auto& w : s.all) if (w.kind == SOIL_WATER) for (auto& p : w.p) if (q[1] > p[1]) d = std::min(d, (q[0] - p[0]) * (q[0] - p[0]) + (q[2] - p[2]) * (q[2] - p[2]) + (q[1] - p[1]) * (q[1] - p[1]) * 9); }
+    if (d < best) { best = d; memcpy(at, q, 12); }
+  }
+  Log("TEST place %d of kind %d: square %d %d, %.0f m2, %.0f %.0f %.0f", number, kind, all[number].x, all[number].z, all[number].much, at[0], at[1], at[2]);
+  return best < 1e17f;
+}
+void Scene_Steps(const float eye[3], std::vector<Step>& out) {
+  out.clear();
+  if (!ogame || !ogame->GetGameWorld() || !ogame->GetGameWorld()->voblist_npcs) return;
+  struct Trace { float x = 0, z = 0; bool left = false, known = false; };
+  static std::unordered_map<const void*, Trace> traces;
+  if (traces.size() > 300) traces.clear();
+  int guard = 0;
+  for (auto* l = ogame->GetGameWorld()->voblist_npcs->GetNextInList(); l && guard < 4000; l = l->GetNextInList(), guard++) {
+    oCNpc* n = l->GetData();
+    if (!n || !n->homeWorld || !n->groundPoly || !n->groundPoly->material || !n->groundPoly->material->texture) continue;
+    const zVEC3 at = n->GetPositionWorld(), ahead = n->GetAtVectorWorld();
+    const float dx = at[0] - eye[0], dz = at[2] - eye[2];
+    if (dx * dx + dz * dz > 2500.0f * 2500.0f) continue;
+    Trace& t = traces[n];
+    const zTBBox3D& b = n->bbox3D;
+    const float large = std::max({ b.maxs[0] - b.mins[0], b.maxs[1] - b.mins[1], b.maxs[2] - b.mins[2] }), stride = std::clamp(large * 0.40f, 35.0f, 110.0f), mx = at[0] - t.x, mz = at[2] - t.z, way = mx * mx + mz * mz;
+    if (!t.known || way > 400.0f * 400.0f) { t = { at[0], at[2], false, true }; continue; }
+    if (way < stride * stride) continue;
+    t.x = at[0]; t.z = at[2]; t.left = !t.left;
+    const zTPlane& plane = n->groundPoly->polyPlane;
+    float up[3] = { plane.normal[0], plane.normal[1], plane.normal[2] };
+    if (up[1] < 0) for (float& v : up) v = -v;
+    if (up[1] < 0.6f || n->groundPoly->material->matGroup == zMAT_GROUP_WATER) continue;
+    const float f = std::max(sqrtf(ahead[0] * ahead[0] + ahead[2] * ahead[2]), 0.01f), wx = ahead[0] / f, wz = ahead[2] / f, side = (t.left ? 1 : -1) * std::clamp(large * 0.055f, 5.0f, 16.0f);
+    Step s{};
+    s.at[0] = at[0] + wz * side; s.at[2] = at[2] - wx * side;
+    // the plane of the ground says how high it is there
+    const zVEC3& on = n->groundPoly->vertex[0]->position;
+    s.at[1] = on[1] - (up[0] * (s.at[0] - on[0]) + up[2] * (s.at[2] - on[2])) / up[1];
+    // swimming, falling or on something else
+    if (fabsf(s.at[1] - b.mins[1]) > 45) continue;
+    memcpy(s.n, up, 12);
+    s.way[0] = wx; s.way[1] = wz;
+    const Strewn lies = Lies(n->groundPoly->material);
+    const Growth grows = Dense(n->groundPoly->material);
+    const zSTRING name = n->groundPoly->material->texture->GetObjectName();
+    const char* text = name.ToChar();
+    if (IsRock(n->groundPoly->material) || n->groundPoly->flags.sectorPoly) s.soft = 0;
+    else if (text && (strstr(text, "SAND") || strstr(text, "STRAND") || strstr(text, "MUD") || strstr(text, "SNOW") || strstr(text, "SWAMP") || strstr(text, "MOOR"))) s.soft = 1;
+    else s.soft = grows.dense > 0 ? 0.35f : lies.stones > 0 ? 0.75f : 0;
+    s.size = std::clamp(large * 0.075f, 5.0f, 20.0f);
+    const zCOLOR color = n->groundPoly->material->color;
+    s.color[0] = color.r / 255.0f; s.color[1] = color.g / 255.0f; s.color[2] = color.b / 255.0f;
+    if (s.soft > 0) out.push_back(s);
+  }
+}
+int Scene_Dead(const float eye[3], float (*out)[4], int most) {
+  int count = 0, guard = 0;
+  if (!ogame || !ogame->GetGameWorld() || !ogame->GetGameWorld()->voblist_npcs) return 0;
+  for (auto* l = ogame->GetGameWorld()->voblist_npcs->GetNextInList(); l && guard < 4000 && count < most; l = l->GetNextInList(), guard++) {
+    oCNpc* n = l->GetData();
+    if (!n || !n->homeWorld || n->GetAttribute(0) > 0) continue;
+    const zTBBox3D& b = n->bbox3D;
+    const float x = (b.mins[0] + b.maxs[0]) / 2, z = (b.mins[2] + b.maxs[2]) / 2, dx = x - eye[0], dz = z - eye[2];
+    if (dx * dx + dz * dz > 1500.0f * 1500.0f) continue;
+    out[count][0] = x; out[count][1] = b.maxs[1]; out[count][2] = z; out[count][3] = std::clamp((b.maxs[0] - b.mins[0] + b.maxs[2] - b.mins[2]) * 0.25f, 20.0f, 120.0f);
+    count++;
+  }
+  return count;
+}
+
 void Scene_Light(float dark[3], float bright[3]) {
   for (int i = 0; i < 3; i++) { dark[i] = 0.1f; bright[i] = 0.6f; }
   zCWorld* world = ogame ? ogame->GetGameWorld() : nullptr;

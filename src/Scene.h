@@ -44,6 +44,19 @@ namespace ENGINE {
     // so many of the polygons, the first ones, belong to the square itself
     int own = 0;
   };
+  // everything that clutter needs of a square, copied for another thread
+  enum { SOIL_FOREST, SOIL_GRASS, SOIL_SAND, SOIL_OTHER, SOIL_WALL, SOIL_ROCK, SOIL_WATER, SOIL_COVER };
+  struct SoilTriangle { float p[3][3], n[3], light[3], color[3]; int kind; };
+  struct Trunk { float x, y, z, wide; };
+  struct ClutterSource { std::vector<SoilTriangle> all; std::vector<Trunk> trunks; float sea = -1e6f; };
+  bool Scene_CopyClutter(int x, int z, ClutterSource& out);
+  // for tests: a place with much of one kind of soil (the number-th best square)
+  bool Scene_BestPlace(int kind, int number, float at[3]);
+  // where people and animals have just put their feet: place, direction, how soft the ground is (0 = stone), size
+  struct Step { float at[3], n[3], way[2], soft, size, color[3]; bool wet; };
+  void Scene_Steps(const float eye[3], std::vector<Step>& out);
+  // the dead near the camera
+  int Scene_Dead(const float eye[3], float (*out)[4], int most);
   // where a rock comes out of the ground, or its upper edge (top): a place every 25 cm, the direction out of the rock, the light there
   struct RockFoot { float at[3], out[2], light; bool top; };
   // false: there is no rock
