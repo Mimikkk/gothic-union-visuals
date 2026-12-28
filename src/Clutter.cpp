@@ -186,7 +186,7 @@ static ClutterMade Build(int cx, int cz, const ClutterSource& from) {
     if (g.kind != SOIL_WALL && n.y < 0) n = n * -1;
     if (g.kind <= SOIL_OTHER) {
       const bool forest = g.kind == SOIL_FOREST;
-      const float ferns = forest ? 0.42f : g.kind == SOIL_GRASS ? 0.045f : 0, bushes = forest ? 0.20f : g.kind == SOIL_GRASS ? 0.06f : g.kind == SOIL_OTHER ? 0.012f : 0;
+      const float ferns = forest ? 0.95f : g.kind == SOIL_GRASS ? 0.10f : 0, bushes = forest ? 0.42f : g.kind == SOIL_GRASS ? 0.13f : g.kind == SOIL_OTHER ? 0.035f : 0.008f;
       for (int i = many(0, area * ferns); i > 0; i--) { const Spot s = Within(b, g); if (Wave(s.at.x, s.at.z, 340) < 0.47f || s.at.y < from.sea + 60 || level(s.at.x, s.at.y, s.at.z) > s.at.y) continue; b.light = s.light; b.Fern(s.at - P3{ 0, 2, 0 }, 34 + 44 * b.R()); }
       for (int i = many(1, area * bushes); i > 0; i--) { const Spot s = Within(b, g); if (Wave(s.at.x + 900, s.at.z, 420) < 0.50f || s.at.y < from.sea + 60 || level(s.at.x, s.at.y, s.at.z) > s.at.y) continue; b.light = s.light; b.Bush(s.at - P3{ 0, 2, 0 }, 34 + 62 * b.R(), 3 + (int)(b.R() * 5), b.R() < 0.75f ? P3{ 0.20f, 0.29f, 0.09f } : P3{ 0.33f, 0.28f, 0.10f }); }
       if (forest || g.kind == SOIL_GRASS) {
@@ -208,6 +208,9 @@ static ClutterMade Build(int cx, int cz, const ClutterSource& from) {
           }
         }
       }
+    }
+    // the ground below water may be of anything
+    if (g.kind != SOIL_WALL && g.kind != SOIL_WATER && fabsf(g.n[1]) > 0.6f) {
       if (!water.empty()) {
         // reeds stand where the water is shallow, lilies a little farther out
         for (int i = many(6, area * 5.0f); i > 0; i--) {
@@ -215,7 +218,7 @@ static ClutterMade Build(int cx, int cz, const ClutterSource& from) {
           const float w = level(s.at.x, s.at.y, s.at.z), deep = w - s.at.y;
           if (w < -1e8f || fabsf(w - from.sea) < 4) continue;
           b.light = s.light;
-          if (deep > 4 && deep < 75 && Wave(s.at.x, s.at.z, 230) > 0.56f) {
+          if (deep > 4 && deep < 75 && Wave(s.at.x, s.at.z, 330) > 0.50f) {
             const int blades = 3 + (int)(b.R() * 4);
             for (int k = 0; k < blades; k++) {
               const float a = b.R() * 6.28f, h = deep + 55 + 105 * b.R(), bend = h * (0.06f + 0.22f * b.R()), wide = 1.1f + 1.1f * b.R(), own = b.R();
@@ -279,12 +282,12 @@ static ClutterMade Build(int cx, int cz, const ClutterSource& from) {
         b.Turned(s.at, kRows, 5, 9, 1.6f + 2.6f * b.R(), SOLID, b.R(), P3{ 0.78f, 0.68f, 0.56f } * (0.75f + 0.35f * b.R()), UnitP(n + P3{ (b.R() - 0.5f) * 0.9f, 0, (b.R() - 0.5f) * 0.9f }));
       }
     }
-    else if (g.kind == SOIL_WALL) {
+    if (g.kind == SOIL_WALL) {
       // ivy: some walls have a lot of it, most have none
       for (int i = many(8, area * 95); i > 0 && b.out.points.size() < kFull; i--) {
         const Spot s = Within(b, g);
         const float here = Wave(s.at.x + s.at.y * 0.35f, s.at.z - s.at.y * 0.35f, 210), region = Wave(s.at.x + 3000, s.at.z, 1100);
-        if (region < 0.52f || here < 0.56f || b.R() > (here - 0.56f) * 7) continue;
+        if (region < 0.46f || here < 0.52f || b.R() > (here - 0.52f) * 7) continue;
         const float size = 3.4f + 3.6f * b.R(), a = b.R() * 6.28f;
         // the normal of a wall may look either way: leaves on both sides
         const float face = b.R() < 0.5f ? -1.0f : 1.0f;

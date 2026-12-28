@@ -754,7 +754,9 @@ void VS_Clutter(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLO
   o = gone ? float4(0, 0, -2, 1) : Seat(float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z));
   t = float4(what.rg * 2 - 1, kind, away);
   float3 light = InShade(tone.a);
-  c = float4(tone.rgb * light, own);
+  float3 plain = tone.rgb;
+  if (kind > 0.5 && kind < 5.5) { plain = lerp(plain, dot(plain, kLight) * float3(1.16, 1.0, 0.52), 0.55) * lerp(float3(1.12, 0.94, 0.75), float3(0.92, 1.02, 0.92), 0.5 + 0.5 * sin(at.x / 430 + 1.3 * sin(at.z / 370))); plain = lerp(plain, float3(0.30, 0.17, 0.06) * (0.7 + 0.6 * own), 0.75 * step(0.88, frac(own * 9.7))); }
+  c = float4(plain * light, own);
   n.w = kind > 12.5 && kind < 14.5 ? turned.a : saturate(dot(light, kLight) * 1.6);
 }
 #endif
