@@ -429,16 +429,17 @@ void Post_NameBody(const void* name, int order) { if (!g_bodySeen.empty()) g_pic
 bool Post_Knows(const void* name) { return g_pictures.count(name) != 0; }
 void Post_Body(int count, const float (*wounds)[4], bool dry) {
   if (count >= 0) g_bodySeen.clear();
+  Round_Wounds(count, wounds);
   g_body = count >= 0 && Post_OwnWind();
   if (!g_body) return;
-  float n[45][4] = {};
+  float n[65][4] = {};
   if (count > 0) memcpy(n[0], wounds, count * 48);
   // out of reach
   for (int i = count; i < 8; i++) n[i * 3][2] = -1e6f;
   n[24][0] = (float)count; n[24][1] = std::min(g_set.skin, 2.0f); n[24][2] = dry ? 1.0f : 0.0f;
-  if (count > 0) memcpy(n[25], wounds + 24, 20 * 16);
+  if (count > 0) memcpy(n[25], wounds + 24, 40 * 16);
   n[24][3] = n[25][3] > 0 ? 1.0f : 0.0f;
-  g_device->SetPixelShaderConstantF(100, n[0], 45);
+  g_device->SetPixelShaderConstantF(100, n[0], 65);
   BindNoise();
 }
 float Post_WallPicture(IDirect3DTexture9* picture, bool turned, int grain) {

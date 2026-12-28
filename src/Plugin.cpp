@@ -254,11 +254,12 @@ static void WoundCamera(zMAT4& m) {
   const float large = std::max({ b.maxs[0] - b.mins[0], b.maxs[1] - b.mins[1], b.maxs[2] - b.mins[2] });
   zVEC3 eye = at + side * (large * 0.50f + 35) + ahead * large * 0.25f;
   eye[1] += large * 0.22f;
+  if (WoundTest() == 22 && shown == prey) { eye = at + ahead * (large * 0.45f + 45) + side * (g_testFrame / 130 % 3 == 2 ? -70.0f : 70.0f); eye[1] += 60; }
   const float from[3] = { eye[0], eye[1], eye[2] };
-  if (g_testFrame == 110 && (WoundTest() < 10 || WoundTest() == 20)) who->attribute[0] = std::max(who->attribute[1] * 6 / 10, 1);
+  if (g_testFrame == 110 && (WoundTest() < 10 || WoundTest() == 20 || WoundTest() == 24)) who->attribute[0] = std::max(who->attribute[1] * 6 / 10, 1);
   if (WoundTest() < 9 && g_testFrame == 120) Wounds_Test(who, WoundTest(), from, 0.65f);
   // 21 = it attacks the player, and the engine says where the blows go
-  if (WoundTest() == 21) {
+  if (WoundTest() == 21 || WoundTest() == 22) {
     hero->attribute[0] = hero->attribute[1] = 400;
     if (g_testFrame == 90) {
       who->SetEnemy(hero);
@@ -270,8 +271,8 @@ static void WoundCamera(zMAT4& m) {
       Log("TEST attack: %s, %d", name, went);
     }
     // The swing by hand, since they only circle, and at something else: the player cannot be hurt in tests. The blow falls at another moment each time
-    if (g_testFrame == 95) { prey = ogame->GetSpawnManager()->SummonNpc(parser->GetIndex(zSTRING("SCAVENGER")), who->GetPositionWorld() + who->GetAtVectorWorld() * 110.0f, 100); if (prey) prey->attribute[0] = prey->attribute[1] = 1000; }
-    if (prey && prey->homeWorld && g_testFrame >= 300) {
+    if (WoundTest() == 21 && g_testFrame == 95) { prey = ogame->GetSpawnManager()->SummonNpc(parser->GetIndex(zSTRING("SCAVENGER")), who->GetPositionWorld() + who->GetAtVectorWorld() * 110.0f, 100); if (prey) prey->attribute[0] = prey->attribute[1] = 1000; }
+    if (WoundTest() == 21 && prey && prey->homeWorld && g_testFrame >= 300) {
       const int k = g_testFrame / 150, in = g_testFrame % 150;
       if (in == 0) {
         if (who->IsHuman()) who->SetWeaponMode(3);
@@ -284,6 +285,33 @@ static void WoundCamera(zMAT4& m) {
     }
     if (g_testFrame % 100 == 0) { const zVEC3 a = who->GetPositionWorld(), h = hero->GetPositionWorld(); Log("TEST attack: %.0f cm away, weapon %d, life of the player %d", (a - h).Length(), who->GetWeapon() != nullptr, hero->attribute[0]); }
   }
+  // 22 = real blows of the engine against something that stands still: from above, from the left, from the right
+  if (WoundTest() == 22) {
+    if (g_testFrame == 240) { prey = ogame->GetSpawnManager()->SummonNpc(parser->GetIndex(zSTRING(who->IsHuman() ? "SCAVENGER" : "MEATBUG")), who->GetPositionWorld() + who->GetAtVectorWorld() * 130.0f, 100); stand = prey ? prey->GetPositionWorld() : stand; }
+    if (prey && prey->homeWorld && g_testFrame > 250) {
+      const int blow = g_testFrame / 130 % 3, in = g_testFrame % 130;
+      if (in < 24) {
+        prey->attribute[0] = prey->attribute[1] = 300;
+        const zVEC3 way = prey->GetAtVectorWorld();
+        prey->state.EndCurrentState(); who->state.EndCurrentState();
+        prey->GetEM(0)->KillMessages(); who->GetEM(0)->KillMessages();
+        if (in < 2) who->SetWeaponMode(3);
+        if (in < 4) { zVEC3 to = prey->GetPositionWorld() + way * 130.0f; who->ResetPos(to); }
+        who->SetHeadingAtWorld(way * -1.0f);
+        who->SetEnemy(prey);
+      }
+      if (in == 24) {
+        auto* c = who->human_ai;
+        const int ani = who->GetModel()->GetAniIDFromAniName(zSTRING(blow == 0 ? "S_1HATTACK" : blow == 1 ? "T_1HATTACKL" : "T_1HATTACKR"));
+        oCMsgAttack* m = new oCMsgAttack(blow == 0 ? oCMsgAttack::EV_ATTACKFORWARD : blow == 1 ? oCMsgAttack::EV_ATTACKLEFT : oCMsgAttack::EV_ATTACKRIGHT, ani, 0);
+
+        who->GetEM(0)->OnMessage(m, who);
+        Log("TEST blow %s, weapon %d, ani %d (%d %d %d), mode %d", blow == 0 ? "from above" : blow == 1 ? "to the left" : "to the right", who->GetWeapon() != nullptr, ani, c->_t_hitf, c->_t_hitl, c->_t_hitr, who->GetWeaponMode());
+      }
+      if (in > 24 && in < 40 && in % 4 == 0) { char s[160] = {}; zCModel* w = who->GetModel(); for (int i = 0; i < w->numActiveAnis && i < 6; i++) if (w->aniChannels[i] && w->aniChannels[i]->protoAni) sprintf_s(s + strlen(s), 160 - strlen(s), " %.20s@%.1f", w->aniChannels[i]->protoAni->aniName.ToChar(), w->aniChannels[i]->actFrame); Log("TEST now: %s, messages %d, %.0f cm", s, who->GetEM(0)->GetNumMessages(), (who->GetPositionWorld() - prey->GetPositionWorld()).Length()); }
+    }
+  }
+  if (WoundTest() == 24 && g_testFrame == 120) Wounds_Test(who, 24, from, 0);
   // 20 = a limb is cut off
   if (WoundTest() == 20 && g_testFrame == 250) Wounds_Test(who, 10, from, 0.25f + 0.05f * (GetTickCount() % 12));
   if (WoundTest() == 9 && g_testFrame >= 120 && g_testFrame < 120 + 35 && g_testFrame % 5 == 0) Wounds_Test(who, (g_testFrame - 120) / 5, from, 0.35f + 0.09f * ((g_testFrame - 120) / 5 % 6));
@@ -937,13 +965,16 @@ static int DrawVob(zCVob* vob, zTRenderContext& context) {
     Post_Plant(at, 1, high > 420);
   }
   const bool body = depth > 0 && depth < 1 && vob->type == zVOB_TYPE_NSC;
+  bool hurt = false;
   if (body) {
-    float wounds[44][4] = {};
+    float wounds[64][4] = {};
     bool dry = false;
     const int count = Wounds_Begin(vob, g_place, wounds, &dry);
+    hurt = count > 0;
     if (count > 0 || g_set.skin > 0) Post_Body(count, wounds, dry);
   }
-  if (g_set.round > 0 && (body || tree)) { const float far_ = FromCamera(vob) / std::max(g_set.round, 0.25f); Post_Round(tree ? (far_ < 1500 ? 1 : 0) : far_ < 450 ? 2 : far_ < 1700 ? 1 : 0); }
+  if (hurt && FromCamera(vob) < 1700) Post_Round(FromCamera(vob) < 700 ? 2 : 1);
+  else if (g_set.round > 0 && (body || tree)) { const float far_ = FromCamera(vob) / std::max(g_set.round, 0.25f); Post_Round(tree ? (far_ < 1500 ? 1 : 0) : far_ < 450 ? 2 : far_ < 1700 ? 1 : 0); }
   const int result = Hook_VobRender(vob, context);
   Post_Round(0);
   if (body) { Wounds_End(); Post_Body(-1, nullptr, false); }
