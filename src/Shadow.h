@@ -54,6 +54,11 @@ namespace ENGINE {
   void Litter_Fall(IDirect3DDevice9* device, IDirect3DVertexShader9* vs);
   void Litter_Drop();
 
+  // Clutter.cpp: plants, mushrooms, sticks, what lives there and what it leaves behind
+  bool Clutter_Near(IDirect3DDevice9* device, const Place& place);
+  void Clutter_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, float much, float life);
+  void Clutter_Drop();
+
   // Sparks.cpp
   void Sparks_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, const Lamps& lamps, const float strength[3], int height);
   void Sparks_Drop();

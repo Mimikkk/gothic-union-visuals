@@ -702,6 +702,144 @@ float4 PS_Litter(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float3 w : TEXCOORD
   return float4(color, 1);
 }
 
+float Hash1(float x) { return frac(sin(x * 12.9898 + 0.7) * 43758.5453); }
+// Clutter, see ClutterPoint in Clutter.cpp. GrassSet: how far it reaches, 1 = butterflies are out, strength of life
+#ifdef VERTEX
+void VS_Clutter(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLOR2, float4 tone : COLOR0, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 c : TEXCOORD1, out float3 w : TEXCOORD2, out float4 n : TEXCOORD3) {
+  float3 eye = float3(World[0].w, World[1].w, World[2].w);
+  float kind = floor(what.b * 255 + 0.5), time = Above.w, own = what.a;
+  bool gone = false;
+  w = at.xyz;
+  n = float4(turned.rgb * 2 - 1, 0);
+  if (kind > 8.5 && kind < 12.5 && kind != 11) {
+    // it flies or swims around the place where it was put
+    float3 k = turned.rgb * 2 - 1;
+    float me = turned.a * 40;
+    float3 here, next;
+    [unroll] for (int i = 0; i < 2; i++) {
+      float z = time + i * 0.06;
+      float3 way;
+      if (kind == 9) way = float3(sin(z * 0.43 + me) * 170 + sin(z * 1.9 + me * 2) * 34, sin(z * 0.9 + me) * 34 + sin(z * 6.3 + me) * 7, cos(z * 0.37 + me * 1.3) * 170 + cos(z * 2.3 + me) * 30);
+      else if (kind == 10) { float s = floor(z * 0.7 + me), f = smoothstep(0, 0.35, frac(z * 0.7 + me)); way = lerp(float3(Hash1(s), Hash1(s + 0.3) * 0.35, Hash1(s + 0.7)), float3(Hash1(s + 1), Hash1(s + 1.3) * 0.35, Hash1(s + 1.7)), f) * 260 - float3(130, 40, 130) + float3(0, sin(z * 5) * 2, i * 0.5); }
+      else way = float3(sin(z * 0.21 + me) * 140 + sin(z * 0.63 + me) * 30, sin(z * 0.4 + me) * 6, cos(z * 0.17 + me * 1.7) * 140);
+      if (i == 0) here = way; else next = way;
+    }
+    float3 ahead = next - here;
+    ahead.y *= 0.4;
+    ahead = normalize(ahead + float3(0, 0, 0.001));
+    float3 side = normalize(cross(float3(0, 1, 0), ahead)), up = cross(ahead, side);
+    float size = kind == 9 ? 3.4 : kind == 10 ? 5.6 : 11 + 9 * own;
+    if (kind == 9) { float a = 0.25 + sin(time * 17 + me * 3) * 1.05; k = float3(k.x * cos(a), abs(k.x) * sin(a), k.z); }
+    if (kind == 10 && what.r > 0.5) k.y += abs(k.x) * sin(time * 90 + me) * 0.25;
+    if (kind == 12) k.x += sin(time * 5 + me - k.z * 2.2) * 0.16 * saturate(0.6 - k.z);
+    w = at.xyz + here + (side * k.x + up * k.y + ahead * k.z) * size;
+    n.xyz = kind == 12 ? up : normalize(up + 0.001);
+    gone = kind == 12 ? GrassSet.z <= 0 : GrassSet.y <= 0;
+  }
+  else if (kind < 8.5 && turned.a > 0) {
+    // the wind, and whoever walks through it
+    float gust = Gust(at.xz);
+    float wave = sin(time * 1.9 + at.x / 160 + at.z / 210 + own * 3) * 0.6 + sin(time * 5.1 + own * 30) * 0.22;
+    w.xz += kWind * (wave + 0.45) * gust * 13 * turned.a;
+    for (int i = 0; i < 8; i++) {
+      float2 d = at.xz - Feet[i].xz;
+      float l = length(d), near = Feet[i].w > 1 ? saturate(1 - l / (Feet[i].w * 1.15)) * step(abs(at.y - Feet[i].y), 130) : 0;
+      w.xz += d / max(l, 1) * near * 34 * turned.a;
+      w.y -= near * 18 * turned.a;
+    }
+  }
+  float3 p = FromWorld(w - eye);
+  float A = View.y / (View.y - View.x), away = length(p);
+  // whole things have gone before the end: the pixel shader has dissolved them
+  o = gone ? float4(0, 0, -2, 1) : Seat(float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z));
+  t = float4(what.rg * 2 - 1, kind, away);
+  float3 light = InShade(tone.a);
+  c = float4(tone.rgb * light, own);
+  n.w = kind > 12.5 && kind < 14.5 ? turned.a : saturate(dot(light, kLight) * 1.6);
+}
+#endif
+float4 PS_Clutter(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float3 w : TEXCOORD2, float4 n4 : TEXCOORD3, float2 at : VPOS, float face : VFACE) : COLOR {
+  float kind = floor(t.z + 0.5), y = t.y * 0.5 + 0.5, x = t.x;
+  if (kind < 12.5) clip(saturate((GrassSet.x * (0.72 + 0.28 * frac(c.a * 7.3)) - t.w) / 420 + 1) - lerp(0.5, Even(at) * 0.998, Frame.y) - 0.001);
+  float3 n = normalize(n4.xyz + float3(0, 0.0001, 0)), sun = normalize(ToWorld(SunWay.xyz) + float3(0, 0.0001, 0)), v = normalize(w - float3(World[0].w, World[1].w, World[2].w));
+  float3 color = c.rgb;
+  float direct = saturate(Clouds.w), thin = 0, alpha = 1, lit = 1;
+  if (kind == 13) {
+    // a footprint: sole and heel are pressed in, and there is a little wall of earth around them
+    float2 k = float2(x, y * 2 - 1);
+    float sole = length((k - float2(0, 0.30)) / float2(0.78, 0.58)), heel = length((k - float2(0, -0.62)) / float2(0.62, 0.30)), d = min(sole, heel);
+    float in_ = 1 - smoothstep(0.80, 0.98, d), wall = smoothstep(0.85, 1.02, d) * (1 - smoothstep(1.05, 1.30, d));
+    return float4(wall > in_ ? c.rgb * 1.5 : c.rgb * 0.22, saturate(in_ * 0.62 + wall * 0.22) * n4.w);
+  }
+  if (kind == 14) return float4(lerp(c.rgb, dot(c.rgb, kLight), 0.2) * 1.9, saturate(1 - dot(t.xy, t.xy)) * n4.w * (0.6 + 0.4 * tex2D(DetailMap, w.xz / 50).a));
+  if (kind == 1) {
+    // a frond: many small leaves on both sides, shorter to the tip
+    float edge = sin(saturate(y * 1.05 + 0.10) * 3.1415927) * (1 - 0.35 * y), row = frac(y * 17 - abs(x) * 1.5);
+    clip(max(edge * (0.42 + 0.62 * smoothstep(0.0, 0.55, row) * smoothstep(1.02, 0.72, row)) - abs(x), 0.035 - abs(x)));
+    color *= (0.72 + 0.45 * smoothstep(0.05, 0.5, row)) * lerp(0.62, 1.25, y);
+    thin = 0.75;
+  }
+  else if (kind == 2) {
+    float wide = sin(saturate(y * 1.06 - 0.04) * 3.1415927) * lerp(0.98, 0.62, y);
+    clip(max(wide, y < 0.12 ? 0.06 : 0) - abs(x));
+    color *= 1 - 0.20 * saturate(1 - abs(x) * 14) - 0.12 * saturate(1 - abs(frac(y * 5 - abs(x) * 1.5) - 0.5) * 8);
+    color *= lerp(0.78, 1.12, y);
+    thin = 0.7;
+  }
+  else if (kind == 3) {
+    // ivy: three points
+    float a = atan2(x, y - 0.30), r = length(float2(x, (y - 0.30) * 1.75));
+    clip(0.42 + 0.44 * pow(abs(cos(a * 1.5)), 1.4) + 0.08 * cos(a * 7) - r);
+    color *= 1 + 0.55 * saturate(1 - abs(sin(a * 1.5)) * 9) * step(0.06, r) - 0.20 * r;
+    thin = 0.3;
+  }
+  else if (kind == 4) { color *= lerp(0.45, 1.25, y) * (0.86 + 0.28 * abs(x)); thin = 0.5; }
+  else if (kind == 5) {
+    float r = length(t.xy), a = atan2(t.x, t.y);
+    clip(min(0.97 + 0.03 * sin(a * 11) - r, abs(a) - 0.16 * (1 - r * 0.2)));
+    color *= (0.82 + 0.35 * r) * (1 - 0.16 * saturate(1 - abs(sin(a * 6.5)) * 7) * r);
+    lit = 1.1;
+  }
+  else if (kind == 6) {
+    // threads that hang down, with nets between them
+    float s = frac(x * 2.5 + 0.5 + 0.12 * sin(y * 9 + c.a * 20)) - 0.5, k = floor(x * 2.5 + 0.5), rung = frac(y * 9 + abs(s) * abs(s) * 5 + k * 0.37) - 0.5;
+    float line_ = max(1 - abs(s) * 26, (1 - abs(rung) * 11) * 0.8) * step(frac(sin(k * 7.1 + c.a * 40) * 43.7) * 0.75, y) * (1 - smoothstep(0.75, 1, abs(x)));
+    clip(line_ - lerp(0.35, Even(at) * 0.95 + 0.04, Frame.y));
+    color *= 0.8;
+  }
+  else if (kind == 7) {
+    float rim = pow(1 - abs(dot(n, v)), 2);
+    color = c.rgb * (0.75 + 1.5 * rim) + float3(0.7, 0.85, 1.0) * c.rgb * 0.30 + pow(saturate(dot(reflect(v, n), float3(0.3, 0.8, 0.5))), 18) * 0.35;
+    return float4(lerp(color, Above.rgb, saturate((t.w - Sea.y) / max(Sea.z - Sea.y, 1))), 1);
+  }
+  else if (kind == 8) {
+    // a cap with its pale flakes, and darker below
+    float2 q = float2((x * 0.5 + 0.5) * 7, y * 4);
+    float dots = smoothstep(0.30, 0.18, length(frac(q + float2(floor(q.y) * 0.5, 0)) - 0.5)) * step(0.35, y);
+    color = lerp(color, dot(color, kLight) * 0.4 + 0.42 * float3(1, 0.93, 0.80) * n4.w, dots * step(0.45, c.a) * 0.8) * (y < 0.22 ? 0.55 : 1);
+  }
+  else if (kind == 9) {
+    float r = length(float2(t.x * 0.9, t.y * 0.8));
+    clip(1.02 + 0.12 * sin(atan2(t.y, t.x) * 6) - r);
+    color *= lerp(1, 0.18, smoothstep(0.72, 0.95, r)) * (1 - 0.6 * smoothstep(0.16, 0.08, length(t.xy - float2(0.35, 0.35))));
+    thin = 0.5; lit = 1.25;
+  }
+  else if (kind == 10) { if (x > 0) { clip((Even(at) < 0.45 ? 1 : 0) - 0.5); color = lerp(color, 0.8, 0.6); } else color *= 0.8 + 0.5 * step(0.5, frac(y * 7)); }
+  else if (kind == 11) { clip(1 - length(t.xy)); }
+  else if (kind == 12) { color *= lerp(0.7, 1.25, abs(x)) * (0.8 + 0.4 * frac(y * 9)); }
+  if (kind < 0.5) {
+    // bark, stone and shells: their grain
+    float4 g = tex2D(DetailMap, w.xz / 21 + c.a) * 0.5 + tex2D(DetailMap, float2(w.x + w.z, w.y) / 21 + c.a) * 0.5;
+    color *= 0.45 + 1.1 * g.a;
+  }
+  // the sky from above, the sun from one side or through the leaf
+  float facing = dot(n, sun);
+  color *= lit * (0.60 + 0.38 * n.y + 0.45 * direct * (thin > 0 ? abs(facing) * 0.75 : saturate(facing)));
+  color += c.rgb * float3(1.15, 1.25, 0.45) * thin * direct * pow(saturate(dot(v, sun)), 3) * 1.1;
+  color = lerp(color, Above.rgb, saturate((t.w - Sea.y) / max(Sea.z - Sea.y, 1)) * (kind > 14.5 ? 0.5 : 1));
+  return float4(color, alpha);
+}
+
 // w: 1 = what is dark stands out: beams on plaster
 // how strong the pictures for near surfaces are, y: 1 = they lie in the world, 0 = on the thing, 2 = on the thing and along its grain
 float4 Detail : register(c74);
@@ -714,7 +852,6 @@ float3 Golden(float3 c) {
 // Cliffs and walls are drawn once more with a shape. It comes from the height map of their own picture
 // x: size of a pixel at a distance of 1, y: strength, z: where it ends
 float4 RockSet : register(c75);
-float Hash1(float x) { return frac(sin(x * 12.9898 + 0.7) * 43758.5453); }
 // noise in space: the same on all sides of a rock, and never drawn out
 float InSpace(float3 w) { return Noise3(w.xz, w.y); }
 // The place on the screen, and a distance that is some cm smaller than the true one: for what lies on an old surface
