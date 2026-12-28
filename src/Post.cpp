@@ -29,6 +29,7 @@ template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr;
 static IDirect3DDevice9* g_device = nullptr;
 static bool g_searched = false, g_broken = false, g_is11 = false;
 
+static IDirect3DTexture9* g_wet = nullptr;
 static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {}, * g_ground = nullptr, * g_bottom = nullptr, * g_clouds = nullptr, * g_half = nullptr, * g_noise = nullptr, * g_air = nullptr, * g_fire[2] = {}, * g_meter[2] = {};
 // which of the two was written last, and when
 static int g_meterNow = 0;
@@ -526,7 +527,7 @@ static void DropTextures() {
   Drop(g_depth);
   Drop(g_gameDepth);
   Drop(g_manySamples);
-  for (auto t : { &g_around[0], &g_around[1], &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_noise, &g_air, &g_fire[0], &g_fire[1], &g_meter[0], &g_meter[1], &g_steady[0], &g_steady[1], &g_detail[0], &g_detail[1], &g_detail[2], &g_detail[3] }) Drop(*t);
+  for (auto t : { &g_wet, &g_around[0], &g_around[1], &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_noise, &g_air, &g_fire[0], &g_fire[1], &g_meter[0], &g_meter[1], &g_steady[0], &g_steady[1], &g_detail[0], &g_detail[1], &g_detail[2], &g_detail[3] }) Drop(*t);
   g_size = {};
   DropHeights();
   Shadow_Drop();
@@ -994,6 +995,34 @@ static bool Ready() {
 }
 
 static float g_shore[4] = { -1e6f, -1e6f, 0, 0 };
+// where there is water around the camera: s13, and its place in c88
+static void BindWet(const Place& place) {
+  static float where_[4] = {};
+  static std::vector<unsigned char> map(kWetSize * kWetSize * 2);
+  static bool fresh = false;
+  const float at[3] = { place.world[0][3], place.world[1][3], place.world[2][3] };
+  if (Scene_WetMap(at, g_shore[0], g_shore[1], map.data(), where_)) fresh = true;
+  if (!g_wet) fresh = true;
+  if (fresh) {
+    IDirect3DTexture9* memory = nullptr;
+    if (SUCCEEDED(g_device->CreateTexture(kWetSize, kWetSize, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &memory, nullptr))) {
+      D3DLOCKED_RECT r{};
+      if (SUCCEEDED(memory->LockRect(0, &r, nullptr, 0))) {
+        for (int z = 0; z < kWetSize; z++) for (int x = 0; x < kWetSize; x++) ((DWORD*)((BYTE*)r.pBits + z * r.Pitch))[x] = D3DCOLOR_ARGB(255, map[(z * kWetSize + x) * 2], map[(z * kWetSize + x) * 2 + 1], 0);
+        memory->UnlockRect(0);
+        if (g_wet || SUCCEEDED(g_device->CreateTexture(kWetSize, kWetSize, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &g_wet, nullptr))) { if (FAILED(g_device->UpdateTexture(memory, g_wet))) Drop(g_wet); else fresh = false; }
+      }
+      Drop(memory);
+    }
+  }
+  const float set[4] = { where_[0], where_[1], 1 / (kWetSize * kWetStep), g_wet ? 1.0f : 0.0f };
+  g_device->SetPixelShaderConstantF(88, set, 1);
+  g_device->SetTexture(13, g_wet);
+  for (auto s : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(13, s, D3DTADDRESS_CLAMP);
+  for (auto s : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(13, s, D3DTEXF_LINEAR);
+  g_device->SetSamplerState(13, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+}
+
 // What stands around the camera, in all directions, remembered from earlier pictures: a mirror needs what is beside the screen as well
 
 static int g_aroundNow = 0;
@@ -1090,6 +1119,7 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   g_device->SetPixelShaderConstantF(8, lamps.light, 25);
   g_waterLamps = lamps;
   g_device->SetPixelShaderConstantF(63, g_shore, 1);
+  BindWet(place);
   g_inside[0] = g_set.inside * (1 - place.rain[3]);
   g_inside[1] = g_set.glowAir;
   g_device->SetPixelShaderConstantF(64, g_inside, 1);

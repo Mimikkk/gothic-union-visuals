@@ -35,6 +35,9 @@ float4 Clouds : register(c39);
 float4 Rain : register(c40);
 // height of the sea and of the nearest lake, z: the barrier of Gothic I is in the sky
 float4 Shore : register(c63);
+// where there is water of these heights around the camera: corner x and z, 1 / size in cm
+float4 WetPlace : register(c88);
+sampler WetMap : register(s13);
 // how much brighter caves and houses are, how much the air around lamps glows, how strong the haze over fires is, how far the eye gets used to the light
 float4 Inside : register(c64);
 // the first lamps throw shadows. x: how many of them, up to three, w: how strong
@@ -1083,10 +1086,12 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
     // land that the water has just left is dark and shines a little
     [branch] if (z < 4500) {
       float2 over = w.yy - Shore.xy, reach = float2(26 + 16 * sin(Above.w * 0.35 + w.x / 330 + w.z / 410), 7) * (0.6 + 0.8 * Noises(w.xz / 90).x);
-      float2 damp = saturate(1 - over / reach) * step(-9, over);
+      // land of the same height far from the water stays dry
+      float2 near_ = tex2Dlod(WetMap, float4((w.xz - WetPlace.xy) * WetPlace.z, 0, 0)).rg;
+      float2 damp = saturate(1 - over / reach) * step(-9, over) * near_;
       float wetland = smoothstep(0, 0.45, max(damp.x, damp.y)) * (1 - z / 4500);
       // a thin sheet of the sea runs up the sand and back again, with foam at its front
-      float front = Front(w.xz), sheet = smoothstep(front, front * 0.86, over.x) * step(-9, over.x) * step(0.35, wn.y) * (1 - z / 4500);
+      float front = Front(w.xz), sheet = smoothstep(front, front * 0.86, over.x) * step(-9, over.x) * step(0.35, wn.y) * (1 - z / 4500) * near_.x;
       c *= 1 - float3(0.46, 0.42, 0.38) * wetland;
       [branch] if (sheet > 0) {
         float dark = Night(), net = Lace(w.xz, Above.w);
