@@ -87,12 +87,12 @@ namespace ENGINE {
   void Post_Free();
 
   // Wounds.cpp: around the drawing of a body
-  int Wounds_Begin(zCVob* vob, const Place& place, float (*out)[4], bool* dry);
+  int Wounds_Begin(zCVob* vob, const Place& place, float (*out)[4], bool* dry, float* person);
   void Wounds_End();
   // before a body is drawn: where its weapon is
   void Wounds_Track(zCVob* vob);
   // for tests: 0 blade, 1 point, 2 club, 3 fire, 4 cold, 5 claws, 6 lightning
-  void Wounds_Test(oCNpc* npc, int kind, const float from[3], float high);
+  void Wounds_Test(oCNpc* npc, int kind, const float from[3], float high, float share = -1);
 
   // Post.cpp: change the picture that has been drawn so far
   struct View { float nearest, farthest, halfWidth, halfHeight; };
@@ -123,7 +123,7 @@ namespace ENGINE {
   void Post_Plant(const float at[4], float much, bool tree);
   bool Post_OwnWind();
   // the next thing is a body of a person or an animal, with so many wounds: three rows each, see PS_Body. dry: no blood in it. count < 0: no body
-  void Post_Body(int count, const float (*wounds)[4], bool dry);
+  void Post_Body(int count, const float (*wounds)[4], bool dry, float person = 0, const float* sky = nullptr);
   void Post_Detail(int kind, bool world);
   // 0 stone, 1 soil, 2 wood, 3 cloth and leather, 4 metal, 5 bark: how it sends light back
   void Post_Stuff(float kind);

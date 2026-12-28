@@ -23,7 +23,7 @@ struct V3 { float x, y, z; };
 struct Dent { zCMeshSoftSkin* skin; int offset; float by[3]; };
 // A crystal of ice stands between two corners of the skin and goes with them. by: how far the dent below it is pushed in
 struct Root { int bone; float weight; V3 at, by; };
-struct Crystal { std::vector<Root> roots; int bone; V3 way, slit; float length, thick, seed; bool large; ULONGLONG born; };
+struct Crystal { std::vector<Root> roots; int bone; V3 way, slit; float length, thick, seed; ULONGLONG born; bool shaft = false; };
 struct Wound {
   int kind;
   zCModelNodeInst* bone;
@@ -32,6 +32,8 @@ struct Wound {
   float size, seed;
   // 0 = a scratch, 1 = the body is open. Blows at the same place add up
   float heavy = 0;
+  // how deep it may go: the body is not thicker there
+  float cap = 0;
   // what healing has left of it, and where that is going
   float left = 1, goal = 1;
   ULONGLONG born;
@@ -41,7 +43,7 @@ struct Wound {
 // a limb that is gone: its corners all sit at the joint
 struct CutCorner { zCMeshSoftSkin* skin; int offset, count; };
 struct Cut { zCModelNodeInst* node; std::vector<CutCorner> corners; };
-struct Body { std::vector<Wound> wounds; std::vector<Cut> cuts; int instance = 0, life = -1; bool dry = false; ULONGLONG seen = 0; zCModel* model = nullptr; };
+struct Body { std::vector<Wound> wounds; std::vector<Cut> cuts; int instance = 0, life = -1; bool dry = false; float person = 0; ULONGLONG seen = 0; zCModel* model = nullptr; };
 static std::unordered_map<oCNpc*, Body> g_bodies;
 static unsigned g_woundWorld = 0;
 
@@ -219,7 +221,7 @@ static void Bleed(V3 at, V3 out, V3 move, float share, int count) {
   for (int i = 0; i < count; i++) {
     const V3 any{ Chance() * 2 - 1, Chance() * 1.6f - 0.4f, Chance() * 2 - 1 };
     const float fast = (70 + 230 * Chance()) * (0.55f + 0.75f * share);
-    g_drops.push_back({ at, (out * 0.7f + move * 0.7f + any * 0.65f) * fast, (0.5f + 1.7f * Chance() * Chance()) * (0.7f + 0.6f * share), on, n, false, now });
+    g_drops.push_back({ at, (out * 0.7f + move * 0.7f + any * 0.65f) * fast, (0.35f + 1.0f * Chance() * Chance()) * (0.7f + 0.6f * share), on, n, false, now });
   }
   if (g_drops.size() > 700) g_drops.erase(g_drops.begin(), g_drops.begin() + (g_drops.size() - 700));
 }
@@ -240,7 +242,7 @@ const std::vector<BloodSpot>& Wounds_Blood() {
       d.v.y -= 980 * dt;
       d.at = d.at + d.v * dt;
       const float high = Dot3(d.at - d.on, d.n);
-      if (high < 0) { d.at = d.at - d.n * high; d.lies = true; d.size *= 1.8f + 2.6f * Chance(); }
+      if (high < 0) { d.at = d.at - d.n * high; d.lies = true; d.size *= 2.6f + 3.6f * Chance(); }
       else if (age > 4) { g_drops.erase(g_drops.begin() + i); continue; }
     }
     all.push_back({ { d.at.x, d.at.y, d.at.z }, { d.n.x, d.n.y, d.n.z }, { d.v.x, d.v.y, d.v.z }, d.size, age, d.lies });
@@ -406,69 +408,64 @@ const std::vector<PieceNow>& Wounds_Pieces() {
   return all;
 }
 
+// A picture of the game as it lies in its files: a head of nine numbers, then the smallest size first
+bool Game_Picture(const char* name, std::vector<unsigned char>& all) {
+  all.clear();
+  if (!zoptions || !zfactory) return false;
+  const zSTRING folder = zoptions->GetDirString(zTOptionPaths::DIR_COMPILED_TEXTURES);
+  char path[300];
+  sprintf_s(path, "%s%s-C.TEX", folder.ToChar() ? folder.ToChar() : "", name);
+  zFILE* file = zfactory->CreateZFile(zSTRING(path));
+  if (!file) return false;
+  if (file->Exists() && !file->Open(false)) { const long size = file->Size(); if (size > 36 && size < 4000000) { all.resize(size); if (file->Read(all.data(), size) != size) all.clear(); } file->Close(); }
+  delete file;
+  if (all.size() < 36 || memcmp(all.data(), "ZTEX", 4)) all.clear();
+  if (all.empty()) Log("the picture %s is not in this game", path);
+  return !all.empty();
+}
+
 // ---------------------------------------------------------------- crystals of ice
-// Blocks of ice that have split the skin: a large one in the middle, others beside it along the cut. deep, reach: the dent of this wound
-static void Freeze(Wound& w, const std::vector<Skin>& skin, const std::vector<Bone>& bones, const Skin& hit, int groups, float scale, float deep, float reach) {
-  std::vector<const Skin*> near_;
-  for (const Skin& s : skin) { const V3 d = s.at - hit.at; if (s.bone >= 0 && Dot3(d, d) < w.size * w.size * 1.2f && Dot3(s.out, hit.out) > 0.1f) near_.push_back(&s); }
-  if (near_.empty()) return;
-  const ULONGLONG now = GetTickCount64();
-  std::vector<V3> taken;
-  for (int g = 0; g < groups && w.crystals.size() < 36; g++) {
-    // of some places the one that is furthest from the others
-    const Skin* chosen = nullptr;
-    float widest = -1;
-    for (int k = 0; k < 7; k++) {
-      const Skin* s = near_[std::min<size_t>((size_t)(Chance() * near_.size()), near_.size() - 1)];
-      float gap = 1e9f;
-      for (const V3& t : taken) gap = std::min(gap, Dot3(s->at - t, s->at - t));
-      if (gap > widest) { widest = gap; chosen = s; }
-    }
-    const Skin& a = *chosen;
-    taken.push_back(a.at);
-    const Skin* b = nullptr;
-    float best = 1e12f;
-    for (const Skin* s : near_) { const V3 d = s->at - a.at; const float l = Dot3(d, d) * (0.4f + Chance()); if (s != &a && s->mesh == a.mesh && l > 0.5f && l < best) { best = l; b = s; } }
-    const float part = b ? Chance() : 0;
-    std::vector<Root> roots;
-    auto add = [&](const Skin& s, float much) {
-      const V3 d = s.at - hit.at;
-      const float r = Dot3(d, d) / (reach * reach);
-      const V3 push = r < 1 && s.mesh && Dot3(s.out, hit.out) >= 0 ? hit.out * (-deep * (1 - r) * (1 - r)) : V3{};
-      if (!s.mesh) { const Bone& k = bones[s.bone]; roots.push_back({ s.bone, much, Back(k, s.at - V3{ k.m[0][3], k.m[1][3], k.m[2][3] }), {} }); return; }
-      for (int i = 0; i < s.count; i++) {
-        const unsigned char* p = s.mesh->vertWeightStream + s.first + i * 17;
-        Root one{ p[16], 0, {}, {} };
-        memcpy(&one.weight, p, 4); memcpy(&one.at, p + 4, 12);
-        if (one.bone >= (int)bones.size()) continue;
-        one.weight *= much; one.by = Back(bones[one.bone], push);
-        roots.push_back(one);
+// Broken slabs of ice that stick in the split of a frozen wound and hold it open, more than half of each in the body. slit: along the split, in the world
+static void Freeze(Wound& w, const std::vector<Skin>& skin, const std::vector<Bone>& bones, int bone, V3 at, V3 out, V3 slit, int slabs, float scale) {
+  const Bone& k = bones[bone];
+  const V3 over = Cross3(out, slit);
+  const float half = std::clamp(w.size * 0.42f, 5.0f, 17.0f);
+  for (int i = 0; i < slabs && w.crystals.size() < 5; i++) {
+    const int n = (int)w.crystals.size();
+    // one after the other along the split, the largest in the middle
+    static const float kPlace[] = { 0.06f, -0.42f, 0.46f, -0.70f, 0.24f };
+    float along = kPlace[n] * half, across = n == 1 ? 2.2f : (Chance() - 0.5f) * 1.2f, sunk = 0;
+    // The skin is not flat: the foot goes to where the skin is, and back to the middle where there is none any more
+    for (int tries = 0; tries < 3; tries++) {
+      float sum = 1 / (9 + along * along), high = 0, beyond = -1;
+      for (const Skin& s : skin) {
+        if (Dot3(s.out, out) < 0.15f) continue;
+        const V3 d = s.at - at;
+        const float x = Dot3(d, slit), y = Dot3(d, over), z = Dot3(d, out), r2 = (x - along) * (x - along) + (y - across) * (y - across);
+        if (r2 > 900 || fabsf(z) > 14) continue;
+        const float share = 1 / (9 + r2);
+        sum += share; high += share * z;
+        beyond = std::max(beyond, along < 0 ? along - x : x - along);
       }
-    };
-    add(a, 1 - part);
-    if (b) add(*b, part);
-    const V3 out = Unit(b ? a.out * (1 - part) + b->out * part : a.out);
-    const V3 side = Unit(Cross3(fabsf(out.y) < 0.9f ? V3{ 0, 1, 0 } : V3{ 1, 0, 0 }, out)), up = Cross3(out, side);
-    const float large = (7.5f + 4.5f * Chance()) * std::clamp(scale, 0.6f, 1.6f), wide = large * (0.38f + 0.12f * Chance());
-    const int count = 4 + (int)(Chance() * 2);
-    const float cut = Chance() * 6.28f;
-    const V3 slit = side * cosf(cut) + up * sinf(cut);
-    for (int i = 0; i < count; i++) {
-      const float turn = cut + (i % 2 ? 0 : 3.14f) + (Chance() - 0.5f) * 0.8f;
-      const float lean = i ? 0.35f + 0.45f * Chance() : 0.25f * Chance(), aside = i ? wide * (0.75f + 0.45f * ((i - 1) / 2) + 0.3f * Chance()) : 0;
-      Crystal c{ roots, a.bone };
-      // each has its own foot, beside the middle
-      for (Root& r : c.roots) r.at = r.at + Back(bones[r.bone], (side * cosf(turn) + up * sinf(turn)) * aside);
-      c.way = Unit(Back(bones[a.bone], Unit(out + (side * cosf(turn) + up * sinf(turn)) * lean)));
-      c.length = i ? large * (0.42f + 0.30f * Chance()) : large;
-      c.thick = i ? c.length * (0.42f + 0.16f * Chance()) : wide;
-      c.slit = Unit(Back(bones[a.bone], slit));
-      c.seed = Chance(); c.large = !i; c.born = now + (ULONGLONG)(Chance() * 260);
-      w.crystals.push_back(std::move(c));
+      sunk = std::clamp(high / sum, -5.0f, 1.0f);
+      if (beyond >= 1) break;
+      along *= 0.5f;
     }
+    const float large = (n ? 7.0f + 4.0f * Chance() : 11.0f + 3.0f * Chance()) * std::clamp(scale, 0.6f, 1.4f) * (0.75f + 0.45f * w.heavy);
+    Crystal c{};
+    c.bone = bone;
+    const V3 foot = at + out * ((n == 1 ? -0.4f : -1.7f) + sunk) + slit * along + over * across - V3{ k.m[0][3], k.m[1][3], k.m[2][3] };
+    c.roots.push_back({ bone, 1, Back(k, foot), {} });
+    // most lean the way that the blow has driven them in, each at its own angle
+    static const float kLean[] = { 0.25f, -0.55f, 0.75f, -0.30f, 0.50f };
+    c.way = Unit(Back(k, Unit(out + slit * (kLean[n] + 0.25f * Chance()) + over * ((n % 2 ? 0.45f : -0.35f) * (0.5f + Chance())))));
+    c.slit = Unit(Back(k, slit));
+    c.length = large; c.thick = large * (0.30f + 0.08f * Chance()); c.seed = Chance();
+    c.born = GetTickCount64() + (ULONGLONG)(Chance() * 160);
+    w.crystals.push_back(std::move(c));
   }
 }
-// Six sides and a point, each side flat. Once in each picture, from the bones as they are now
+// Worn blocks with a broken top, wider along the split than across it. Once in each picture, from the bones as they are now
 const std::vector<PieceCorner>& Wounds_Crystals() {
   static std::vector<PieceCorner> all;
   all.clear();
@@ -477,6 +474,8 @@ const std::vector<PieceCorner>& Wounds_Crystals() {
   if (!any || g_woundWorld != Scene_Known() || !ogame || !ogame->GetGameWorld() || !ogame->GetGameWorld()->voblist_npcs) return all;
   const ULONGLONG now = GetTickCount64();
   static std::vector<Bone> bones;
+  float shade0[3], shade1[3];
+  Scene_Light(shade0, shade1);
   int guard = 0;
   for (auto* l = ogame->GetGameWorld()->voblist_npcs->GetNextInList(); l && guard < 4000; l = l->GetNextInList(), guard++) {
     oCNpc* npc = l->GetData();
@@ -487,37 +486,69 @@ const std::vector<PieceCorner>& Wounds_Crystals() {
     zCModel* model = npc->GetModel();
     if (!model || model != body.model) continue;
     bones.clear();
+    // ice in the shadow is as dark as the body that it sticks in
+    const zCOLOR own = npc->lightColorStat;
+    const float bright = (own.r * 0.3f + own.g * 0.59f + own.b * 0.11f) / 255, open = std::max(shade1[0] * 0.3f + shade1[1] * 0.59f + shade1[2] * 0.11f, 0.05f),       // at night nothing on a body may be lighter than its frost
+      dim = 1 - std::clamp(bright / open, 0.45f, 1.0f) * (0.50f + 0.50f * std::clamp((open - 0.30f) / 0.45f, 0.0f, 1.0f));
+    static float told = -1;
+    if (fabsf(told - open) > 0.2f) { told = open; Log("ice: light of the body %.2f, of the world %.2f, dimmed by %.2f", bright, open, dim); }
     for (const Wound& w : body.wounds) {
       if (w.crystals.empty()) continue;
-      const float left = w.left * std::clamp((50 - (now - w.born) / 1000.0f) / 20, 0.0f, 1.0f);
+      const float left = w.left * (w.kind == FROST ? std::clamp((150 - (now - w.born) / 1000.0f) / 50, 0.0f, 1.0f) : 1);
       if (bones.empty()) for (int i = 0; i < model->nodeList.GetNum(); i++) bones.push_back(BoneOf(npc, model, model->nodeList[i]));
       for (const Crystal& c : w.crystals) {
         if (now <= c.born || c.bone >= (int)bones.size()) continue;
         bool gone = false;
         for (const Cut& cut : body.cuts) gone |= Under(model->nodeList[c.bone], cut.node);
         if (gone) continue;
-        // it shoots out, a little too far, and settles
-        const float t = std::min((now - c.born) / 380.0f, 1.0f), grown = (1 + 2.2f * powf(t - 1, 3) + 1.2f * (t - 1) * (t - 1)) * std::min(left * 1.6f, 1.0f);
+        const float t = std::min((now - c.born) / 220.0f, 1.0f), grown = (1 - (1 - t) * (1 - t)) * std::min(left * 1.6f, 1.0f);
         if (grown < 0.05f) continue;
         V3 root{};
-        for (const Root& r : c.roots) if (r.bone < (int)bones.size()) root = root + Go(bones[r.bone], r.at + r.by * (left * std::min(g_set.wounds, 1.5f))) * r.weight;
-        const V3 way = Unit(Turn(bones[c.bone], c.way)), side = Unit(Cross3(fabsf(way.y) < 0.9f ? V3{ 0, 1, 0 } : V3{ 1, 0, 0 }, way)), up = Cross3(way, side);
-        const float length = c.length * grown, thick = c.thick * (0.35f + 0.65f * grown);
-        const V3 foot = root - way * (length * 0.16f + 0.25f);
-        V3 low[6], high[6];
-        for (int i = 0; i < 6; i++) {
-          const float a = (i + c.seed) * 1.0472f, wide = thick * (0.80f + 0.36f * (0.5f + 0.5f * sinf(c.seed * 90 + i * 2.4f))), top = 0.50f + 0.28f * (0.5f + 0.5f * sinf(c.seed * 50 + i * 1.9f));
-          const V3 o = side * cosf(a) + up * sinf(a);
-          low[i] = foot + o * wide; high[i] = foot + way * (length * top) + o * (wide * 0.74f);
+        for (const Root& r : c.roots) if (r.bone < (int)bones.size()) root = root + Go(bones[r.bone], r.at) * r.weight;
+        const V3 way = Unit(Turn(bones[c.bone], c.way)), slit = Turn(bones[c.bone], c.slit), side = Unit(slit - way * Dot3(slit, way)), up = Cross3(way, side);
+        if (c.shaft) {
+          if (left < 0.35f) continue;
+          const DWORD set = 0x99FF0000 | (DWORD)(dim * 255);
+          auto put = [&](float x, float y, float z, V3 n, float u) { all.push_back(Corner(root + side * x + up * y + way * z, u, z, n, set)); };
+          auto quad = [&](float x1, float y1, float x2, float y2, float z1, float z2, V3 n, float u) { put(x1, y1, z1, n, u); put(x2, y2, z1, n, u); put(x1, y1, z2, n, u); put(x1, y1, z2, n, u); put(x2, y2, z1, n, u); put(x2, y2, z2, n, u); };
+          const float h = c.thick, l = c.length;
+          quad(-h, -h, h, -h, -5, l, up * -1, 0.1f); quad(h, -h, h, h, -5, l, side, 0.3f); quad(h, h, -h, h, -5, l, up, 0.5f); quad(-h, h, -h, -h, -5, l, side * -1, 0.7f);
+          quad(-2.4f, 0, 2.4f, 0, l - 9, l - 1, up, 2); quad(0, -2.4f, 0, 2.4f, l - 9, l - 1, side, 2);
+          continue;
         }
-        const V3 tip = foot + way * length + (side * (c.seed - 0.5f) + up * (0.5f - fabsf(c.seed * 2 - 1))) * (thick * 1.1f);
-        const DWORD set = 0x99000000 | (DWORD)(c.seed * 255) << 16 | (body.dry ? 0xFF00 : 0);
-        for (int i = 0; i < 6; i++) {
-          const int j = (i + 1) % 6;
-          const V3 n = Unit(Cross3(low[j] - low[i], high[i] - low[i])), m = Unit(Cross3(high[j] - high[i], tip - high[i]));
-          all.push_back(Corner(low[i], 0, 0, n, set)); all.push_back(Corner(high[i], 0, 0.7f, n, set)); all.push_back(Corner(low[j], 1, 0, n, set));
-          all.push_back(Corner(low[j], 1, 0, n, set)); all.push_back(Corner(high[i], 0, 0.7f, n, set)); all.push_back(Corner(high[j], 1, 0.7f, n, set));
-          all.push_back(Corner(high[i], 0, 0.7f, m, set)); all.push_back(Corner(tip, 0.5f, 1, m, set)); all.push_back(Corner(high[j], 1, 0.7f, m, set));
+        // three rings: in the body, where it breaks, and a small one on top. The top is not level
+        const float length = c.length * grown, thick = c.thick, below = length * 0.50f;
+        const int sides = 5;
+        V3 at[3][5], n[3][5];
+        for (int i = 0; i < sides; i++) {
+          const float a = i * 6.2832f / sides + c.seed * 3, wild = 0.80f + 0.36f * (0.5f + 0.5f * sinf(c.seed * 90 + i * 2.4f)), high = 0.5f + 0.5f * sinf(a + c.seed * 40);
+          const V3 o = side * (cosf(a) * 1.45f) + up * (sinf(a) * 0.80f);
+          at[0][i] = root - way * below + o * (thick * wild * 0.80f);
+          at[1][i] = root + way * (length * (0.24f + 0.18f * high)) + o * (thick * wild);
+          at[2][i] = root + way * (length * (0.33f + 0.18f * high)) + o * (thick * wild * 0.62f);
+          const V3 flat_ = Unit(side * (cosf(a) * 0.80f) + up * (sinf(a) * 1.45f));
+          n[0][i] = flat_; n[1][i] = Unit(flat_ * 0.85f + way * 0.5f); n[2][i] = Unit(way + flat_ * 0.35f);
+        }
+        V3 top{};
+        for (const V3& v : at[2]) top = top + v * (1.0f / sides);
+        // it has broken off to a blunt edge, not flat
+        top = top + way * (thick * (0.55f + 0.3f * c.seed)) + side * (thick * (c.seed - 0.5f) * 0.9f);
+        const DWORD set = 0x99000000 | (DWORD)(c.seed * 255) << 16 | (DWORD)(dim * 255);
+        auto put = [&](V3 v, V3 normal, float around) { const V3 d = v - root; all.push_back(Corner(v, around, Dot3(d, way), normal, set)); };
+        for (int i = 0; i < sides; i++) {
+          const int j = (i + 1) % sides;
+          // broad broken planes, with only a little of the round light. around: the number of the side, and how far along it
+          const float a = i + 0.001f, b = i + 0.999f;
+          for (int r = 0; r < 2; r++) {
+            V3 plane = Unit(Cross3(at[r][j] - at[r][i], at[r + 1][i] - at[r][i]));
+            if (Dot3(plane, n[r][i]) < 0) plane = plane * -1;
+            auto mix = [&](const V3& soft) { return Unit(plane * 0.40f + soft * 0.60f); };
+            put(at[r][i], mix(n[r][i]), a); put(at[r + 1][i], mix(n[r + 1][i]), a); put(at[r][j], mix(n[r][j]), b);
+            put(at[r][j], mix(n[r][j]), b); put(at[r + 1][i], mix(n[r + 1][i]), a); put(at[r + 1][j], mix(n[r + 1][j]), b);
+          }
+          V3 cap = Unit(Cross3(at[2][j] - at[2][i], top - at[2][i]));
+          if (Dot3(cap, way) < 0) cap = cap * -1;
+          put(at[2][i], Unit(cap * 0.4f + n[2][i] * 0.6f), a); put(top, Unit(cap * 0.4f + way * 0.6f), a + 0.5f); put(at[2][j], Unit(cap * 0.4f + n[2][j] * 0.6f), b);
         }
       }
     }
@@ -525,6 +556,8 @@ const std::vector<PieceCorner>& Wounds_Crystals() {
   return all;
 }
 
+// tests that are compared with each other always hit the same place
+static bool g_exact = false;
 // share: how much of the whole life this blow took
 static void Hurt(oCNpc* npc, int kind, V3 from, float share, float high, const Touch* touch = nullptr, bool deadly = false) {
   zCModel* model = npc->GetModel();
@@ -541,18 +574,33 @@ static void Hurt(oCNpc* npc, int kind, V3 from, float share, float high, const T
   // the height of the blade, or by chance
   if (touch) { from = OnLine(*touch, { (b.mins[0] + b.maxs[0]) / 2, (b.mins[1] + b.maxs[1]) / 2, (b.mins[2] + b.maxs[2]) / 2 }); high = std::clamp((from.y - b.mins[1]) / std::max(size.y, 1.0f), 0.15f, 0.92f); }
   if (high < 0) high = 0.45f + 0.45f * Chance();
-  const V3 aim{ (b.mins[0] + b.maxs[0]) / 2 + (Chance() - 0.5f) * size.x * 0.35f, b.mins[1] + size.y * high, (b.mins[2] + b.maxs[2]) / 2 + (Chance() - 0.5f) * size.z * 0.35f };
+  const float wild = g_exact ? 0 : 0.35f;
+  const V3 aim{ (b.mins[0] + b.maxs[0]) / 2 + (Chance() - 0.5f) * size.x * wild, b.mins[1] + size.y * high, (b.mins[2] + b.maxs[2]) / 2 + (Chance() - 0.5f) * size.z * wild };
   from.y = aim.y + std::clamp(from.y - aim.y, -60.0f, 60.0f);
   const V3 way = Unit(aim - from);
   const Skin* hit = nullptr;
   float best = 1e9f;
+  // spells go for the body, not for the mouth
+  std::vector<char> heads(bones.size(), 0);
+  if (kind == BURN || kind == FROST || kind == SHOCK || kind == PIERCE) for (size_t i = 0; i < heads.size(); i++) {
+    const char* name = model->nodeList[(int)i]->protoNode ? model->nodeList[(int)i]->protoNode->nodeName.ToChar() : nullptr;
+    if (name) for (const char* part : { "HEAD", "JAW", "MOUTH", "NECK", "TONGUE", "MAUL", "KIEFER", "SCHNABEL", "ZUNGE", "KOPF", "PONYTAIL" }) heads[i] |= strstr(name, part) != nullptr;
+  }
+  const V3 trunk{ (b.mins[0] + b.maxs[0]) / 2, b.mins[1] + (b.maxs[1] - b.mins[1]) * 0.66f, (b.mins[2] + b.maxs[2]) / 2 };
   for (const Skin& s : skin) {
     if (s.bone < 0) continue;
     const V3 to = s.at - from;
     const float along = Dot3(to, way);
     const V3 off = to - way * along;
-    const float score = sqrtf(Dot3(off, off)) + along * 0.5f + (Dot3(s.out, way) > -0.1f ? 40 : 0);
-    if (score < best) { best = score; hit = &s; }
+    // what flies is aimed at the trunk, not at the snout that is in front of it
+    const V3 in = s.at - trunk;
+    const float score = sqrtf(Dot3(off, off)) + along * 0.35f + sqrtf(Dot3(in, in)) * 0.40f + (1 + Dot3(s.out, way)) * 110 + (heads[s.bone] ? 90 : 0);
+    if (score >= best) continue;
+    // what is behind a leg or below the head cannot be hit from there
+    int before = 0;
+    for (const Skin& o : skin) { const V3 d = o.at - s.at; const float a = Dot3(d, way); if (a > -22 * scale) continue; const V3 r = d - way * a; if (Dot3(r, r) < 81 * scale * scale) before++; }
+    const float hidden = score + std::min(before, 4) * 18.0f;
+    if (hidden < best) { best = hidden; hit = &s; }
   }
   // The place where the blade is now, on the side that it comes from. The game counts some blows that go past: they land where the blade points
   const Skin* const aimed = hit;
@@ -561,11 +609,13 @@ static void Hurt(oCNpc* npc, int kind, V3 from, float share, float high, const T
     // The blade swings in a plane, and it meets the side that it comes from first: from above the back, from the left the left side
     const V3 mid{ (b.mins[0] + b.maxs[0]) / 2, (b.mins[1] + b.maxs[1]) / 2, (b.mins[2] + b.maxs[2]) / 2 }, plane = Cross3(touch->b - touch->a, touch->move);
     const bool swings = Dot3(plane, plane) > 100;
+    const V3 facing = Unit(V3{ mid.x - source.x, 0, mid.z - source.z });
     const V3 n = swings ? Unit(plane) : V3{};
     for (const Skin& s : skin) {
       if (s.bone < 0) continue;
       const V3 d = s.at - OnLine(*touch, s.at);
-      const float score = sqrtf(Dot3(d, d)) * (swings ? 0.22f : 1) + fabsf(Dot3(s.at - touch->b, n)) * 0.8f + Dot3(s.at - mid, touch->move) * 0.9f + (Dot3(s.out, Unit(s.at - source)) > 0.25f ? 30 : 0) + (Dot3(s.out, touch->move) > 0.3f ? 15 : 0);
+      // and rather the side that faces the one who strikes
+      const float score = Dot3(s.at - mid, facing) * 0.45f + sqrtf(Dot3(d, d)) * (swings ? 0.22f : 1) + fabsf(Dot3(s.at - touch->b, n)) * 0.8f + Dot3(s.at - mid, touch->move) * 0.9f + (Dot3(s.out, Unit(s.at - source)) > 0.25f ? 30 : 0) + (Dot3(s.out, touch->move) > 0.3f ? 15 : 0);
       if (score < best) { best = score; hit = &s; }
     }
   }
@@ -588,7 +638,17 @@ static void Hurt(oCNpc* npc, int kind, V3 from, float share, float high, const T
     body.dry = false;
     for (const char* part : { "GOLEM", "GOL_", "SKE", "GHOST", "GEIST" }) body.dry |= n && strstr(n, part);
   }
-  const float wide[] = { 14, 5, 13, 19, 26, 15, 13, 10 };
+  const float wide[] = { 20, 5, 22, 21, 25, 21, 30, 10 };
+  // armour takes some of a blow: 1 = the heaviest. A head has none
+  body.person = 0;
+  float iron = 0;
+  if (npc->IsHuman()) {
+    oCItem* const armour = npc->GetEquippedArmor();
+    iron = armour ? std::clamp((armour->protection[oEDamageIndex_Edge] - 25) / 75.0f, 0.0f, 1.0f) : 0;
+    body.person = 1 + iron * 0.98f;
+    const char* part = model->nodeList[hit->bone]->protoNode ? model->nodeList[hit->bone]->protoNode->nodeName.ToChar() : nullptr;
+    if (part && strstr(part, "HEAD")) iron = 0;
+  }
   // a scratch stays a scratch, and a blow that takes all of the life opens the body
   const float strong = 0.30f + 1.25f * powf(std::clamp(share, 0.0f, 1.0f), 0.6f);
   Wound w{};
@@ -596,23 +656,24 @@ static void Hurt(oCNpc* npc, int kind, V3 from, float share, float high, const T
   w.bone = model->nodeList[hit->bone];
   w.size = wide[kind] * scale * (kind == BURN || kind == FROST ? 0.65f + 0.35f * strong : strong);
   w.seed = Chance() * 0.95f;
-  w.heavy = std::clamp(share * 1.6f, 0.0f, 1.0f);
+  w.heavy = std::clamp(share * 1.6f * (kind == BURN || kind == SHOCK || kind == FROST ? 1 : 1 - (kind == BLUNT ? 0.2f : 0.5f) * iron), 0.0f, 1.0f);
   w.born = GetTickCount64();
   const Bone& bone = bones[hit->bone];
-  // fire that goes on burning makes its wound larger, not new ones
-  if (kind == BURN || kind == FROST) for (Wound& old : body.wounds) if (old.kind == kind) {
+  float thick = 60;
+  for (const Skin& s : skin) { if (Dot3(s.out, hit->out) > -0.2f) continue; const V3 d = s.at - hit->at; const float in = -Dot3(d, hit->out); if (in < 2 || in > thick) continue; const V3 r = d + hit->out * in; if (Dot3(r, r) < 100 * scale * scale) thick = in; }
+  w.cap = std::clamp(thick * (kind == BLUNT ? 0.50f : 0.42f), 1.5f, 10.0f);
+  // blows at the same place tear it open. So close to an old wound of the same kind there is no new one
+  Wound* open = nullptr;
+  float closest2 = 100 * scale * scale;
+  if (kind == SLASH || kind == BLUNT || kind == CLAW) for (Wound& old : body.wounds) if (old.kind == kind) {
     const V3 off = Go(BoneOf(npc, model, old.bone), { old.at[0], old.at[1], old.at[2] }) - hit->at;
-    if (Dot3(off, off) < old.size * old.size * 0.5f) {
-      old.size = std::min(old.size * 1.12f, wide[kind] * scale * 2); old.born = w.born;
-      if (kind == FROST) Freeze(old, skin, bones, *hit, 1, scale, 0, 1);
-      return;
-    }
+    if (Dot3(off, off) < closest2) { closest2 = Dot3(off, off); open = &old; }
   }
-  // blows at the same place tear it open
   if (kind != BURN && kind != FROST && kind != SHOCK) for (Wound& old : body.wounds) {
     if (old.kind == BURN || old.kind == FROST || old.kind == SHOCK || old.kind == STUMP) continue;
     const V3 off = Go(BoneOf(npc, model, old.bone), { old.at[0], old.at[1], old.at[2] }) - hit->at;
-    if (Dot3(off, off) < old.size * old.size * 0.8f) { old.heavy = std::min(old.heavy + w.heavy * 0.7f, 1.0f); old.size = std::min(old.size * 1.12f, wide[old.kind] * scale * 1.6f); }
+    if (&old == open) { old.heavy = std::min(old.heavy + w.heavy * 0.75f, 1.0f); old.size = std::min(old.size * 1.10f, wide[old.kind] * scale * 1.6f); old.left = old.goal = std::max(old.left, 0.9f); }
+    else if (Dot3(off, off) < old.size * old.size * 0.8f) { old.heavy = std::min(old.heavy + w.heavy * 0.35f, 1.0f); old.size = std::min(old.size * 1.12f, wide[old.kind] * scale * 1.6f); }
   }
   // a blade goes from one side down to the other
   const V3 side = Unit(Cross3({ 0, 1, 0 }, hit->out));
@@ -621,11 +682,41 @@ static void Hurt(oCNpc* npc, int kind, V3 from, float share, float high, const T
   V3 along = side * cosf(lean) + up * sinf(lean);
   // a cut runs where the way of the blade meets the skin
   if (touch && Dot3(touch->move, touch->move) > 0.5f) { const V3 cut2 = Cross3(Cross3(touch->b - touch->a, touch->move), hit->out); if (Dot3(cut2, cut2) > 1) along = Unit(cut2); }
+  // Fire and frost that go on make their wound larger, not new ones: there are at most three of a kind, and then the closest one takes it
+  if (kind == BURN || kind == FROST) {
+    Wound* near_ = nullptr;
+    float closest = 1e12f;
+    int same = 0;
+    for (Wound& old : body.wounds) if (old.kind == kind) {
+      same++;
+      const V3 off = Go(BoneOf(npc, model, old.bone), { old.at[0], old.at[1], old.at[2] }) - hit->at;
+      if (Dot3(off, off) < closest) { closest = Dot3(off, off); near_ = &old; }
+    }
+    if (near_ && (same >= 3 || closest < near_->size * near_->size * 1.2f)) {
+      near_->size = std::min(near_->size * 1.08f, wide[kind] * scale * 1.5f);
+      near_->heavy = std::min(near_->heavy + w.heavy * 0.6f, 1.0f);
+      if (kind == FROST && near_->heavy >= 0.14f && (near_->crystals.empty() || near_->crystals.size() < 2 + (size_t)(near_->heavy * 3))) {
+        const auto old = std::find_if(bones.begin(), bones.end(), [&](const Bone& b2) { return model->nodeList[(int)(&b2 - bones.data())] == near_->bone; });
+        if (old != bones.end()) Freeze(*near_, skin, bones, (int)(old - bones.begin()), Go(*old, { near_->at[0], near_->at[1], near_->at[2] }), Unit(Turn(*old, { near_->out[0], near_->out[1], near_->out[2] })), Unit(Turn(*old, { near_->along[0], near_->along[1], near_->along[2] })), 1, scale);
+      }
+      // it is as cold as in the beginning, but its ice does not grow again
+      if (kind == FROST) near_->born = w.born - 3000; else near_->born = w.born;
+      return;
+    }
+  }
   const V3 at = Back(bone, hit->at - V3{ bone.m[0][3], bone.m[1][3], bone.m[2][3] }), out = Unit(Back(bone, hit->out)), cut = Unit(Back(bone, along));
   memcpy(w.at, &at, 12); memcpy(w.out, &out, 12); memcpy(w.along, &cut, 12);
-  // ice presses the skin in where it grows
-  const float reach = kind == FROST ? w.size * 1.15f : std::max(w.size * 1.6f, 15 * scale), deep = body.dry ? 0 : (kind == FROST ? 0.12f : (kind == BLUNT ? 0.30f : 0.14f) * (0.25f + 0.75f * w.heavy)) * w.size;
-  if (kind == FROST) Freeze(w, skin, bones, *hit, 3 + (int)(3 * share), scale, deep, reach);
+  // only a club moves the whole side of a body, a blade opens it: see Pit in Round.cpp
+  const float reach = std::max(w.size * 1.5f, 14 * scale), deep = body.dry ? 0 : std::min(kind == BLUNT ? w.size * 0.28f * (0.15f + 0.85f * w.heavy) : 0.5f + 0.4f * w.heavy, 4.0f);
+  if (kind == PIERCE && !body.dry) {
+    Crystal c{};
+    c.bone = hit->bone; c.shaft = true; c.length = 30 + 8 * Chance(); c.thick = 0.55f; c.seed = 1; c.born = w.born;
+    const V3 flown = touch ? Unit(touch->a - touch->b) : Unit(source - hit->at);
+    c.way = Unit(Back(bone, Unit(flown + hit->out * 0.25f))); c.slit = Unit(Back(bone, along));
+    c.roots.push_back({ hit->bone, 1, Back(bone, hit->at - V3{ bone.m[0][3], bone.m[1][3], bone.m[2][3] }), {} });
+    w.crystals.push_back(std::move(c));
+  }
+  if (kind == FROST && w.heavy >= 0.14f) Freeze(w, skin, bones, hit->bone, hit->at, hit->out, along, 2 + (int)(2.4f * w.heavy), scale);
   if (kind != BURN && kind != SHOCK && !body.dry) {
     for (const Skin& s : skin) {
       if (!s.mesh) continue;
@@ -647,18 +738,24 @@ static void Hurt(oCNpc* npc, int kind, V3 from, float share, float high, const T
   // the oldest one makes room
   const bool flesh = kind != BURN && kind != FROST && kind != SHOCK && !body.dry;
   if (flesh) Bleed(hit->at + hit->out * 2, hit->out, touch ? touch->move : V3{}, share, (int)((kind == BLUNT ? 0 : 2) + (kind == BLUNT ? 45 : 95) * share));
-  body.wounds.push_back(std::move(w));
+  if (open) open->dents.insert(open->dents.end(), w.dents.begin(), w.dents.begin() + (open->dents.size() < 200 ? w.dents.size() : 0));
+  else body.wounds.push_back(std::move(w));
   // the last blow of a blade takes a limb with it, if it was heavy enough
   if (deadly && kind == SLASH && !npc->IsHuman() && share > 0.12f) Sever(npc, body, model, skin, bones, hit->bone, hit->at, touch ? touch->move : Unit(hit->at - from), share);
   while (body.wounds.size() > kMost) {
+    // the smallest one makes room, never the newest: the marks of a long fight stay
     size_t old = 0;
-    while (old + 1 < body.wounds.size() && body.wounds[old].kind == STUMP) old++;
+    float least = 1e9f;
+    for (size_t k = 0; k + 1 < body.wounds.size(); k++) { const Wound& o = body.wounds[k]; const float much = o.kind == STUMP ? 1e8f : o.size * (0.2f + o.heavy) * o.left; if (much < least) { least = much; old = k; } }
     body.wounds.erase(body.wounds.begin() + old);
   }
 }
-void Wounds_Test(oCNpc* npc, int kind, const float from[3], float high) {
+void Wounds_Test(oCNpc* npc, int kind, const float from[3], float high, float share) {
   char v[16] = {};
-  const float share = GetEnvironmentVariableA("ZVISUALS_SHARE", v, sizeof(v)) > 0 ? (float)atof(v) : 0.45f;
+  // on a sheet the wounds are some seconds old at once
+  g_exact = share >= 0;
+  if (share >= 0) { Hurt(npc, kind, { from[0], from[1], from[2] }, share, high); for (Wound& w : g_bodies[npc].wounds) { w.born = GetTickCount64() - 2000; for (Crystal& c : w.crystals) c.born = w.born; } return; }
+  share = GetEnvironmentVariableA("ZVISUALS_SHARE", v, sizeof(v)) > 0 ? (float)atof(v) : 0.45f;
   if (kind == 24) {
     // a blade that comes straight down
     const zVEC3 p = npc->GetPositionWorld();
@@ -734,6 +831,10 @@ void __fastcall DamageHit_h(oCNpc* npc, void* edx, oCNpc::oSDamageDescriptor& d)
       touch.move = touch.b - s->second.tip;
       if (Dot3(touch.move, touch.move) < 4) touch.move = s->second.tip - s->second.before;
       touch.move = Dot3(touch.move, touch.move) > 1 ? Unit(touch.move) : V3{};
+      // A swing to the front comes from above, also where its picture is a little late
+      bool aside = false;
+      if (zCModel* m = d.pNpcAttacker->GetModel()) for (int i = 0; i < m->numActiveAnis && i < 6; i++) if (m->aniChannels[i] && m->aniChannels[i]->protoAni) { const char* a = m->aniChannels[i]->protoAni->aniName.ToChar(); aside |= a && (strstr(a, "ATTACKL") || strstr(a, "ATTACKR") || strstr(a, "ATTACKRUN")); }
+      if (!aside && !beast) touch.move = Unit(touch.move * 0.35f + V3{ 0, -1, 0 });
     }
   }
   else if (wound == PIERCE && d.pVobAttacker && d.pVobAttacker != d.pNpcAttacker) {
@@ -743,9 +844,7 @@ void __fastcall DamageHit_h(oCNpc* npc, void* edx, oCNpc::oSDamageDescriptor& d)
   const bool deadly = npc->GetAttribute(0) <= 0 && before > 0;
   if (IsTest() && near_) Log("TEST touch: blade %.0f %.0f %.0f to %.0f %.0f %.0f, moves %.2f %.2f %.2f, share %.2f, deadly %d", touch.a.x, touch.a.y, touch.a.z, touch.b.x, touch.b.y, touch.b.z, touch.move.x, touch.move.y, touch.move.z, share, deadly);
   if (IsTest()) Log("TEST hit: %.0f of %d, kind %d, spell %d, weapon mode %d: %s", lost, before, kind, (int)d.nSpellID, mode, kNames[wound]);
-  // cold and fire take more than one place
-  const int times = wound == FROST ? 3 : wound == BURN ? 2 : 1;
-  for (int i = 0; i < times; i++) Hurt(npc, wound, { p[0], p[1] + 40, p[2] }, share, -1, near_ ? &touch : nullptr, deadly);
+  Hurt(npc, wound, { p[0], p[1] + 40, p[2] }, share, -1, near_ ? &touch : nullptr, deadly);
 }
 
 // what is changed in the meshes while one body is drawn
@@ -753,8 +852,8 @@ struct Undo { unsigned char* at, was[17]; };
 static std::vector<Undo> g_undo;
 static void Keep(unsigned char* p) { Undo u{ p }; memcpy(u.was, p, 17); g_undo.push_back(u); }
 static oCNpc* g_drawn = nullptr;
-// out: three rows for each of 8 wounds, then 20 places of crystals with their thickness, and 20 directions of the cuts below them (see PS_Body). Returns how many wounds
-int Wounds_Begin(zCVob* vob, const Place& place, float (*out)[4], bool* dry) {
+// out: three rows for each of 8 wounds (see PS_Body). person: 0 = a beast, 1 = a person, up to 2 with armour. Returns how many wounds
+int Wounds_Begin(zCVob* vob, const Place& place, float (*out)[4], bool* dry, float* person) {
   if (g_bodies.empty() || g_set.wounds <= 0) return 0;
   if (g_woundWorld != Scene_Known()) { g_woundWorld = Scene_Known(); g_bodies.clear(); return 0; }
   const auto it = g_bodies.find((oCNpc*)vob);
@@ -777,8 +876,9 @@ int Wounds_Begin(zCVob* vob, const Place& place, float (*out)[4], bool* dry) {
   if (life >= whole) for (Wound& w : body.wounds) w.goal = 0;
   const float passed = std::min((now - body.seen) / 1000.0f, 0.1f);
   body.seen = now;
-  for (Wound& w : body.wounds) if (w.left > w.goal) w.left = std::max(w.goal, w.left - passed * 0.45f);
+  for (Wound& w : body.wounds) if (w.left > w.goal) w.left = std::max(w.goal, w.left - passed * 0.08f);
   *dry = body.dry;
+  *person = body.person;
   // what is cut off: all of it sits at the joint, and closes the stump
   auto cutOff = [&] { for (const Cut& c : body.cuts) {
     int node = -1;
@@ -798,13 +898,13 @@ int Wounds_Begin(zCVob* vob, const Place& place, float (*out)[4], bool* dry) {
     }
   } };
   if (IsTest()) { static int told = 0; if (told++ % 60 == 0 && told < 900) Log("TEST body: life %d of %d, healed %.2f, %d wounds", npc->GetAttribute(0), npc->GetAttribute(1), body.wounds.empty() ? 0.0f : body.wounds[0].left, (int)body.wounds.size()); }
-  int count = 0, ices = 0;
+  int count = 0;
   const float strong = std::min(g_set.wounds, 1.5f);
   for (size_t i = 0; i < body.wounds.size();) {
     Wound& w = body.wounds[i];
     const float age = (now - w.born) / 1000.0f;
     // ice thaws
-    const float left = w.left * (w.kind == FROST ? std::clamp((50 - age) / 20, 0.0f, 1.0f) : 1);
+    const float left = w.left * (w.kind == FROST ? std::clamp((150 - age) / 50, 0.0f, 1.0f) : 1);
     int node = -1;
     for (int k = 0; k < model->nodeList.GetNum(); k++) if (model->nodeList[k] == w.bone) node = k;
     if (left <= 0.01f || node < 0) { body.wounds.erase(body.wounds.begin() + i); continue; }
@@ -814,26 +914,11 @@ int Wounds_Begin(zCVob* vob, const Place& place, float (*out)[4], bool* dry) {
     const V3* const from[3] = { &at, &up, &along };
     for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) o[r][c] = from[r]->x * place.world[0][c] + from[r]->y * place.world[1][c] + from[r]->z * place.world[2][c];
     o[0][3] = w.kind + w.seed;
+    out[30 + count / 4][count % 4] = w.cap;
     o[1][3] = std::min(age, 600.0f) + 1000 * floorf(w.heavy * std::min(left * 1.2f, 1.0f) * 100);
     o[2][3] = std::max(w.size * left * (0.7f + 0.3f * strong), 0.5f);
     // the blow goes through the body as a wave: far in, back, and then it stays a little lower
-    const float shaken = w.kind == FROST ? std::min(age * 4, 1.0f) : 1 + 1.9f * expf(-age * 6.5f) * cosf(age * 27);
-    // the skin is torn where a large crystal comes out of it: PS_Body gets these places
-    if (!w.crystals.empty()) {
-      static std::vector<Bone> bones;
-      bones.clear();
-      for (int k = 0; k < model->nodeList.GetNum(); k++) bones.push_back(BoneOf(npc, model, model->nodeList[k]));
-      for (const Crystal& c : w.crystals) {
-        if (!c.large || ices >= 20 || now <= c.born) continue;
-        V3 root{};
-        for (const Root& r : c.roots) if (r.bone < (int)bones.size()) root = root + Go(bones[r.bone], r.at + r.by * (left * strong)) * r.weight;
-        root = root - V3{ place.world[0][3], place.world[1][3], place.world[2][3] };
-        for (int k = 0; k < 3; k++) out[24 + ices][k] = root.x * place.world[0][k] + root.y * place.world[1][k] + root.z * place.world[2][k];
-        const V3 slit = Unit(Turn(bones[c.bone], c.slit));
-        for (int k = 0; k < 3; k++) out[44 + ices][k] = slit.x * place.world[0][k] + slit.y * place.world[1][k] + slit.z * place.world[2][k];
-        out[24 + ices++][3] = c.thick * std::min((now - c.born) / 300.0f, 1.0f) * std::min(left * 1.6f, 1.0f);
-      }
-    }
+    const float shaken = w.kind == FROST ? std::min(age * 4, 1.0f) : 1 + (w.kind == BLUNT ? 1.9f : 5.0f) * expf(-age * 6.5f) * cosf(age * 27);
     for (const Dent& d : w.dents) {
       bool there = false;
       for (int k = 0; k < model->meshSoftSkinList.GetNum(); k++) there |= model->meshSoftSkinList[k] == d.skin;

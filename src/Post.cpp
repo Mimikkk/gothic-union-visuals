@@ -427,19 +427,72 @@ static void BindNoise();
 static std::vector<IDirect3DTexture9*> g_bodySeen;
 void Post_NameBody(const void* name, int order) { if (!g_bodySeen.empty()) g_pictures[name] = g_bodySeen[std::min<size_t>(order, g_bodySeen.size() - 1)]; }
 bool Post_Knows(const void* name) { return g_pictures.count(name) != 0; }
-void Post_Body(int count, const float (*wounds)[4], bool dry) {
+// Ice and stains of blood as the painters of the game have made them. Not every game has all of them. mean: how light it is
+static IDirect3DTexture9* g_iceMap = nullptr, * g_stainMap = nullptr;
+static float g_gameMaps[4] = {};
+static bool g_gameMapsTried = false;
+static IDirect3DTexture9* GameMap(const char* name, float* mean) {
+  std::vector<unsigned char> all;
+  if (!Game_Picture(name, all)) return nullptr;
+  unsigned h[9];
+  memcpy(h, all.data(), 36);
+  const UINT kind = h[2], w = h[3], high = h[4], levels = h[5], block = kind == 10 ? 8 : 16;
+  const D3DFORMAT format = kind == 10 ? D3DFMT_DXT1 : kind == 12 ? D3DFMT_DXT3 : kind == 14 ? D3DFMT_DXT5 : D3DFMT_UNKNOWN;
+  if (format == D3DFMT_UNKNOWN || !levels || levels > 12 || w > 4096 || high > 4096) return nullptr;
+  auto wide = [&](UINT size, UINT level) { return std::max((size >> level) + 3, 4u) / 4; };
+  size_t need = 36;
+  for (UINT l = 0; l < levels; l++) need += wide(w, l) * wide(high, l) * block;
+  if (all.size() < need) return nullptr;
+  IDirect3DTexture9* memory = nullptr, * texture = nullptr;
+  if (FAILED(g_device->CreateTexture(w, high, levels, 0, format, D3DPOOL_SYSTEMMEM, &memory, nullptr))) return nullptr;
+  const BYTE* from = all.data() + 36;
+  for (int l = (int)levels - 1; l >= 0; l--) {
+    const UINT row = wide(w, l) * block, rows = wide(high, l);
+    D3DLOCKED_RECT r{};
+    if (SUCCEEDED(memory->LockRect(l, &r, nullptr, 0))) { for (UINT y = 0; y < rows; y++) memcpy((BYTE*)r.pBits + y * r.Pitch, from + y * row, row); memory->UnlockRect(l); }
+    if (l == 0) {
+      double sum = 0;
+      for (UINT i = 0; i < row * rows; i += block) for (int k = 0; k < 2; k++) { WORD c; memcpy(&c, from + i + block - 8 + k * 2, 2); sum += (c >> 11) / 31.0 * 0.3 + (c >> 5 & 63) / 63.0 * 0.59 + (c & 31) / 31.0 * 0.11; }
+      *mean = std::max((float)(sum / (row * rows / block * 2)), 0.05f);
+    }
+    from += row * rows;
+  }
+  if (SUCCEEDED(g_device->CreateTexture(w, high, levels, 0, format, D3DPOOL_DEFAULT, &texture, nullptr)) && FAILED(g_device->UpdateTexture(memory, texture))) Drop(texture);
+  Drop(memory);
+  Log("the picture %s of the game: %u x %u, mean %.2f", name, w, high, *mean);
+  return texture;
+}
+static void BindGameMaps() {
+  if (!g_gameMapsTried) {
+    g_gameMapsTried = true;
+    float none = 0;
+    for (const char* name : { "OW_ICEDRAGON_ICECAVEWALL_01", "GOL_ICE_BODY_V0" }) if (!g_iceMap) g_iceMap = GameMap(name, &g_gameMaps[0]);
+    g_stainMap = GameMap("OTDEBLOOD", &none);
+    g_gameMaps[1] = g_iceMap ? 1.0f : 0.0f; g_gameMaps[2] = g_stainMap ? 1.0f : 0.0f;
+  }
+  for (DWORD s : { 14, 15 }) {
+    g_device->SetTexture(s, s == 14 ? g_iceMap : g_stainMap);
+    // turned around at its edge, or that would be a straight line across a body
+    for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(s, a, D3DTADDRESS_MIRROR);
+    for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_MIPFILTER }) g_device->SetSamplerState(s, a, D3DTEXF_LINEAR);
+  }
+  g_device->SetPixelShaderConstantF(125, g_gameMaps, 1);
+}
+void Post_Body(int count, const float (*wounds)[4], bool dry, float person, const float* sky) {
   if (count >= 0) g_bodySeen.clear();
   Round_Wounds(count, wounds);
   g_body = count >= 0 && Post_OwnWind();
   if (!g_body) return;
-  float n[65][4] = {};
+  float n[25][4] = {};
   if (count > 0) memcpy(n[0], wounds, count * 48);
   // out of reach
   for (int i = count; i < 8; i++) n[i * 3][2] = -1e6f;
   n[24][0] = (float)count; n[24][1] = std::min(g_set.skin, 2.0f); n[24][2] = dry ? 1.0f : 0.0f;
-  if (count > 0) memcpy(n[25], wounds + 24, 40 * 16);
-  n[24][3] = n[25][3] > 0 ? 1.0f : 0.0f;
-  g_device->SetPixelShaderConstantF(100, n[0], 65);
+  n[24][3] = person;
+  g_device->SetPixelShaderConstantF(100, n[0], 25);
+  const float none[4] = {};
+  g_device->SetPixelShaderConstantF(126, sky ? sky : none, 1);
+  if (count > 0) BindGameMaps();
   BindNoise();
 }
 float Post_WallPicture(IDirect3DTexture9* picture, bool turned, int grain) {
@@ -564,7 +617,12 @@ static bool Rounded(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, bool indexe
   UINT offset = 0, stride = 0;
   device->GetStreamSource(0, &vb, &offset, &stride);
   device->GetIndices(&ib);
+  // the inside of a torn body can be seen
+  const bool torn = Round_Torn();
+  DWORD cull = D3DCULL_CCW;
+  if (torn) { device->GetRenderState(D3DRS_CULLMODE, &cull); Hook_SetState(device, D3DRS_CULLMODE, D3DCULL_NONE); }
   const HRESULT hr = device->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, many, triangles, corners, D3DFMT_INDEX32, points, 32);
+  if (torn) Hook_SetState(device, D3DRS_CULLMODE, cull);
   device->SetStreamSource(0, vb, offset, stride);
   device->SetIndices(ib);
   Drop(vb);
@@ -687,7 +745,8 @@ static void DropTextures() {
   Drop(g_depth);
   Drop(g_gameDepth);
   Drop(g_manySamples);
-  for (auto t : { &g_wet, &g_around[0], &g_around[1], &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_noise, &g_air, &g_fire[0], &g_fire[1], &g_meter[0], &g_meter[1], &g_steady[0], &g_steady[1], &g_detail[0], &g_detail[1], &g_detail[2], &g_detail[3] }) Drop(*t);
+  for (auto t : { &g_wet, &g_around[0], &g_around[1], &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_iceMap, &g_stainMap, &g_noise, &g_air, &g_fire[0], &g_fire[1], &g_meter[0], &g_meter[1], &g_steady[0], &g_steady[1], &g_detail[0], &g_detail[1], &g_detail[2], &g_detail[3] }) Drop(*t);
+  g_gameMapsTried = false;
   g_size = {};
   DropHeights();
   Shadow_Drop();
@@ -810,44 +869,109 @@ static std::string CachePath() {
   const std::string s = exe;
   return s.substr(0, s.find_last_of("/\\") + 1) + "zVisuals.cache";
 }
-// FNV-1a over everything that the compiler sees
-static unsigned long long Fingerprint() {
-  unsigned long long h = 14695981039346656037ull;
-  auto add = [&](const char* p, size_t n) { for (size_t i = 0; i < n; i++) h = (h ^ (BYTE)p[i]) * 1099511628211ull; };
-  add(g_source.data(), g_source.size());
-  for (const char* n : kPixelShaders) add(n, strlen(n) + 1);
-  for (const char* n : kVertexShaders) add(n, strlen(n) + 1);
+// What one shader is made of: itself and everything that it uses, and what that uses. The source is cut into its functions and declarations. So a change of
+// one shader does not compile the others again. The version is a part of the key: a new one never takes anything from an old file
+struct Part { std::vector<std::string> names, words; unsigned long long hash; };
+static std::vector<Part> g_parts;
+static unsigned long long g_common = 0;
+static unsigned long long Fnv(unsigned long long h, const char* p, size_t n) { for (size_t i = 0; i < n; i++) h = (h ^ (BYTE)p[i]) * 1099511628211ull; return h; }
+static void CutSource() {
+  const std::string& s = g_source;
+  g_parts.clear();
+  g_common = Fnv(14695981039346656037ull, ZV_VERSION, strlen(ZV_VERSION));
+  Part part{ {}, {}, 14695981039346656037ull };
+  int braces = 0, round_ = 0;
+  // in a value, up to the next comma: there nothing gets a name
+  bool value = false, any = false;
+  auto done = [&] { if (any) g_parts.push_back(part); part = { {}, {}, 14695981039346656037ull }; value = false; any = false; round_ = 0; };
+  auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+  for (size_t i = 0; i < s.size();) {
+    const char c = s[i];
+    if (space(c)) { i++; continue; }
+    if (c == '/' && i + 1 < s.size() && s[i + 1] == '/') { while (i < s.size() && s[i] != '\n') i++; continue; }
+    if (c == '/' && i + 1 < s.size() && s[i + 1] == '*') { i = s.find("*/", i); i = i == std::string::npos ? s.size() : i + 2; continue; }
+    // conditions and macros count for all
+    if (c == '#') { const size_t from = i; while (i < s.size() && s[i] != '\n') i++; g_common = Fnv(g_common, s.data() + from, i - from); continue; }
+    any = true;
+    if (isalpha((BYTE)c) || c == '_') {
+      const size_t from = i;
+      while (i < s.size() && (isalnum((BYTE)s[i]) || s[i] == '_')) i++;
+      std::string word = s.substr(from, i - from);
+      part.hash = Fnv(part.hash, word.c_str(), word.size() + 1);
+      size_t k = i;
+      while (k < s.size() && space(s[k])) k++;
+      const char next = k < s.size() ? s[k] : 0;
+      if (!braces && !round_ && !value && word != "register" && (strchr("([:;,=", next) || (next == '{' && !part.words.empty() && part.words.back() == "struct"))) part.names.push_back(word);
+      part.words.push_back(std::move(word));
+      continue;
+    }
+    part.hash = Fnv(part.hash, &c, 1);
+    i++;
+    if (c == '{') braces++;
+    else if (c == '}') { if (--braces <= 0) { braces = 0; done(); } }
+    else if (c == '(' || c == '[') round_++;
+    else if (c == ')' || c == ']') round_--;
+    else if (c == '=' && !braces && !round_) value = true;
+    else if (c == ',' && !braces && !round_) value = false;
+    else if (c == ';' && !braces) done();
+  }
+  done();
+}
+static unsigned long long Fingerprint(int code) {
+  const char* name = code < SHADERS ? kPixelShaders[code] : kVertexShaders[code - SHADERS];
+  static std::unordered_map<std::string, std::vector<int>> where;
+  if (where.empty()) for (size_t i = 0; i < g_parts.size(); i++) for (const std::string& n : g_parts[i].names) where[n].push_back((int)i);
+  std::vector<char> in(g_parts.size(), 0);
+  std::vector<int> open;
+  auto use = [&](const std::string& word) { const auto it = where.find(word); if (it != where.end()) for (int i : it->second) if (!in[i]) { in[i] = 1; open.push_back(i); } };
+  use(name);
+  while (!open.empty()) { const int i = open.back(); open.pop_back(); for (const std::string& w : g_parts[i].words) use(w); }
+  unsigned long long h = Fnv(g_common, name, strlen(name) + 1);
+  h = Fnv(h, code < SHADERS ? "p" : "v", 1);
+  for (size_t i = 0; i < in.size(); i++) if (in[i]) h = Fnv(h, (const char*)&g_parts[i].hash, 8);
   return h;
 }
-static bool ReadCache(unsigned long long key) {
+static unsigned long long g_keys[kAll];
+static const char kCacheHead[8] = { 'z', 'V', 'i', 's', 'u', 'a', 'l', '2' };
+// how many are still missing
+static int ReadCache() {
+  std::unordered_map<unsigned long long, int> wanted;
+  for (int i = 0; i < kAll; i++) wanted[g_keys[i]] = i;
   std::ifstream in(CachePath(), std::ios::binary);
-  unsigned long long found = 0;
-  if (!in.read((char*)&found, sizeof(found)) || found != key) return false;
-  for (Code& c : g_code) {
+  char head[8] = {};
+  int found = 0;
+  if (in.read(head, 8) && !memcmp(head, kCacheHead, 8)) for (;;) {
+    unsigned long long key = 0;
     unsigned size = 0;
-    if (!in.read((char*)&size, sizeof(size)) || size < 8 || size > 1 << 20) return false;
-    c.bytes.resize(size);
-    if (!in.read((char*)c.bytes.data(), size)) return false;
-    c.hr = S_OK;
+    if (!in.read((char*)&key, 8) || !in.read((char*)&size, 4) || size < 8 || size > 1 << 20) break;
+    std::vector<BYTE> bytes(size);
+    if (!in.read((char*)bytes.data(), size)) break;
+    const auto it = wanted.find(key);
+    if (it == wanted.end() || SUCCEEDED(g_code[it->second].hr)) continue;
+    g_code[it->second].bytes = std::move(bytes);
+    g_code[it->second].hr = S_OK;
+    found++;
   }
-  return true;
+  return kAll - found;
 }
-static void WriteCache(unsigned long long key) {
+static void WriteCache() {
   for (const Code& c : g_code) if (FAILED(c.hr)) return;
   std::ofstream out(CachePath(), std::ios::binary | std::ios::trunc);
-  out.write((const char*)&key, sizeof(key));
-  for (const Code& c : g_code) {
-    const unsigned size = (unsigned)c.bytes.size();
-    out.write((const char*)&size, sizeof(size));
-    out.write((const char*)c.bytes.data(), size);
+  out.write(kCacheHead, 8);
+  for (int i = 0; i < kAll; i++) {
+    const unsigned size = (unsigned)g_code[i].bytes.size();
+    out.write((const char*)&g_keys[i], 8);
+    out.write((const char*)&size, 4);
+    out.write((const char*)g_code[i].bytes.data(), size);
   }
 }
 static DWORD WINAPI CompileSome(void*) {
   for (LONG i; (i = InterlockedIncrement(&g_nextCode)) < kAll;) {
     Code& c = g_code[i];
+    if (SUCCEEDED(c.hr)) continue;
     ID3DBlob* blob = nullptr, * errors = nullptr;
     const std::string& source = i < SHADERS ? g_source : g_vertexSource;
-    c.hr = g_compile(source.data(), source.size(), "zVisuals.hlsl", nullptr, nullptr, i < SHADERS ? kPixelShaders[i] : kVertexShaders[i - SHADERS], i == RELIEF ? "ps_2_a" : i < SHADERS ? "ps_3_0" : "vs_3_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &errors);
+    c.hr = g_compile(source.data(), source.size(), "zVisuals.hlsl", nullptr, nullptr, i < SHADERS ? kPixelShaders[i] : kVertexShaders[i - SHADERS], i == RELIEF ? "ps_2_a" : i < SHADERS ? "ps_3_0" : "vs_3_0", i < SHADERS && !strcmp(kPixelShaders[i], "PS_Body") ? D3DCOMPILE_OPTIMIZATION_LEVEL1 : D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &errors);
     if (SUCCEEDED(c.hr) && blob) c.bytes.assign((BYTE*)blob->GetBufferPointer(), (BYTE*)blob->GetBufferPointer() + blob->GetBufferSize());
     if (FAILED(c.hr) && errors) c.errors = (const char*)errors->GetBufferPointer();
     Drop(blob);
@@ -860,11 +984,13 @@ static DWORD WINAPI CompileAll(void*) {
   g_source = ShaderSource();
   // the first four textures of a vertex shader have other numbers
   g_vertexSource = "#define VERTEX\n" + g_source;
-  const unsigned long long key = Fingerprint();
-  if (ReadCache(key)) { Log("shaders: from the file, %u ms", (unsigned)(GetTickCount64() - start)); return 0; }
+  CutSource();
+  for (int i = 0; i < kAll; i++) g_keys[i] = Fingerprint(i);
+  const int missing = ReadCache();
+  if (!missing) { Log("shaders: from the file, %u ms", (unsigned)(GetTickCount64() - start)); return 0; }
   HMODULE dll = LoadLibraryA("d3dcompiler_47.dll");
   g_compile = dll ? (pD3DCompile)GetProcAddress(dll, "D3DCompile") : nullptr;
-  if (!g_compile) { for (Code& c : g_code) { c.hr = E_FAIL; c.errors = "d3dcompiler_47.dll is missing"; } return 0; }
+  if (!g_compile) { for (Code& c : g_code) if (FAILED(c.hr)) { c.errors = "d3dcompiler_47.dll is missing"; } return 0; }
   SYSTEM_INFO info{};
   GetSystemInfo(&info);
   const int count = std::clamp((int)info.dwNumberOfProcessors - 2, 1, 8);
@@ -873,8 +999,8 @@ static DWORD WINAPI CompileAll(void*) {
   for (int i = 0; i < count; i++) if (threads[i]) { WaitForSingleObject(threads[i], INFINITE); CloseHandle(threads[i]); }
   // what no thread could be made for
   CompileSome(nullptr);
-  WriteCache(key);
-  Log("shaders: compiled by %d threads, %u ms", count, (unsigned)(GetTickCount64() - start));
+  WriteCache();
+  Log("shaders: %d of %d compiled by %d threads, %u ms", missing, kAll, count, (unsigned)(GetTickCount64() - start));
   return 0;
 }
 void Post_Start() { g_compiler = CreateThread(nullptr, 16 << 20, CompileAll, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr); }
@@ -1263,6 +1389,7 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
   if (!ice.empty()) {
     Post_Cliff(place);
     BindNoise();
+    BindGameMaps();
     Crystals_Draw(g_device, g_moreVs[VS_PIECE], g_ps[CRYSTAL], eye, place, ice);
   }
   // how far the ground is lifted
