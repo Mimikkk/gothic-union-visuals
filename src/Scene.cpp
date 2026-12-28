@@ -280,7 +280,8 @@ bool Scene_IsFall(void* polygon) {
   if (it != known.end()) return it->second;
   const zSTRING name = p->material->texture->GetObjectName();
   const char* text = name.ToChar();
-  return known[p->material->texture] = text && strstr(text, "WFALL") && !strstr(text, "SURFACE");
+  // OWODWFALL_STONE: faint spray that flies off a stone or a mill wheel. As solid water it would be splinters that stick out
+  return known[p->material->texture] = text && strstr(text, "WFALL") && !strstr(text, "SURFACE") && !strstr(text, "WFALL_STONE");
 }
 // The splashes of the game at the foot of a waterfall: steep pieces with a torn texture. Ours has foam and spray of its own
 bool Scene_IsSplash(void* polygon) {
@@ -536,6 +537,10 @@ static void Falls(const RockSource& from, std::vector<float>& out, std::vector<f
     // out of the water, away from the rock: the side that looks up
     const float turn = p->n[1] < 0 ? -1.0f : 1.0f, flat = std::max(sqrtf(p->n[0] * p->n[0] + p->n[2] * p->n[2]), 0.001f), nx = p->n[0] / flat * turn, nz = p->n[2] / flat * turn;
     const float size = std::clamp((high - pool) / 500, 0.25f, 1.6f);
+    // a thin stream, as from a gutter: it bulges less, and its ragged sides may not eat it up
+    float from_ = 1e9f, to_ = -1e9f;
+    for (auto* q : pieces) for (int i = 0; i < q->count; i++) { const Vec v = corner(*q, i); const float across = v.x * az - v.z * ax; from_ = std::min(from_, across); to_ = std::max(to_, across); }
+    const float slim = std::clamp((to_ - from_) / 300, 0.12f, 1.0f);
     auto put = [&](Vec v) {
       float side = 400;
       for (auto& s : sides) side = std::min(side, ToLine(v, s.a, s.b));
@@ -547,7 +552,7 @@ static void Falls(const RockSource& from, std::vector<float>& out, std::vector<f
         ox += q->n[0] * s; oz += q->n[2] * s;
       }
       const float l = std::max(sqrtf(ox * ox + oz * oz), 0.001f);
-      for (float c : { v.x, v.y, v.z, high - v.y, v.y - pool, v.x * az - v.z * ax, side, ox / l, oz / l }) out.push_back(c);
+      for (float c : { v.x, v.y, v.z, high - v.y, v.y - pool, v.x * az - v.z * ax, side / std::max(slim, 0.35f), ox / l * slim, oz / l * slim }) out.push_back(c);
     };
     for (int i = 2; i < p->count; i++) {
       const Vec a = corner(*p, 0), b = corner(*p, i - 1), c = corner(*p, i);
@@ -568,7 +573,13 @@ static void Falls(const RockSource& from, std::vector<float>& out, std::vector<f
       for (int k = 0; k < parts; k++) {
         const Vec q = ends[0] + (ends[1] - ends[0]) * ((float)k / parts), r = ends[0] + (ends[1] - ends[0]) * ((float)(k + 1) / parts), mid = (q + r) * 0.5f;
         auto foam = [&](Vec v, float far_) { for (float c : { v.x, v.y, v.z, far_, 0.0f, size, 1.0f, nx, nz }) mist.push_back(c); };
-        foam(q, 0); foam(r, 0); foam(q + away, 1); foam(r, 0); foam(r + away, 1); foam(q + away, 1);
+        // a thin stream lands in one spot: foam all around it, and not a ribbon
+        if (slim < 0.5f) {
+          const float round_ = 45 + (to_ - from_) * 0.7f;
+          for (int j = 0; j < 12; j++) { foam(mid, 0); for (int e : { j, j + 1 }) foam(mid + Vec{ cosf(e * 0.5235988f) * round_, 0, sinf(e * 0.5235988f) * round_ }, 1); }
+        } else {
+          foam(q, 0); foam(r, 0); foam(q + away, 1); foam(r, 0); foam(r + away, 1); foam(q + away, 1);
+        }
         if (wide < 8) continue;
         const float seed = mid.x * 0.0137f + mid.z * 0.0191f + k * 0.37f, number = seed - floorf(seed);
         for (int j : { 0, 1, 2, 1, 3, 2 }) for (float c : { mid.x + nx * 15, mid.y, mid.z + nz * 15, j & 1 ? 1.0f : -1.0f, j & 2 ? 1.0f : -1.0f, size, 0.0f, number, 0.0f }) mist.push_back(c);
