@@ -557,6 +557,7 @@ Place PlaceNow(zCCamera& camera) {
   if (soft > 0.01f) r.weather[2] = distance / soft;
   r.sea[0] = g_set.water;
   r.sea[3] = Scene_Sea();
+  r.hour = hour;
   r.clouds[0] = Post_HasClouds() && !IsDark(sky) ? std::min(g_set.clouds, 1.0f) : 0;
   if (Post_HasStorm() && !IsDark(sky)) { const float s = std::min(rain / 0.5f, 1.0f); r.clouds[0] = s * s * (3 - 2 * s) * std::min(g_set.clouds, 1.0f); }
   r.clouds[1] = rain;

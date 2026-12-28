@@ -54,6 +54,13 @@ namespace ENGINE {
   void Litter_Fall(IDirect3DDevice9* device, IDirect3DVertexShader9* vs);
   void Litter_Drop();
 
+  // Waves.cpp: open water, and rings around whoever is in it
+  struct WaterSplash { float at[3], own, age, much; };
+  void Waves_Update(IDirect3DDevice9* device, const Place& place, float sea, float lake, float rain);
+  void Waves_Bind(IDirect3DDevice9* device, float strength);
+  const std::vector<WaterSplash>& Waves_Splashes();
+  void Waves_Drop();
+
   // Clutter.cpp: plants, mushrooms, sticks, what lives there and what it leaves behind
   bool Clutter_Near(IDirect3DDevice9* device, const Place& place);
   void Clutter_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, float much, float life);

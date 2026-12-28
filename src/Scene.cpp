@@ -802,6 +802,34 @@ bool Scene_BestPlace(int kind, int number, float at[3]) {
   Log("TEST place %d of kind %d: square %d %d, %.0f m2, %.0f %.0f %.0f", number, kind, all[number].x, all[number].z, all[number].much, at[0], at[1], at[2]);
   return best < 1e17f;
 }
+float Scene_Low(const float at[3]) {
+  // for each square once: the height below which a quarter of its ground lies
+  static std::unordered_map<unsigned, float> known;
+  static unsigned world = 0;
+  static int lastX = 1 << 20, lastZ = 0;
+  static float answer = 0;
+  const int cx = (int)floorf(at[0] / kCell), cz = (int)floorf(at[2] / kCell);
+  if (world != Scene_Known()) { known.clear(); world = Scene_Known(); lastX = 1 << 20; }
+  if (cx == lastX && cz == lastZ) return answer;
+  lastX = cx; lastZ = cz;
+  std::vector<float> squares;
+  for (int x = cx - 2; x <= cx + 2; x++) for (int z = cz - 2; z <= cz + 2; z++) {
+    const unsigned key = Key(x, z);
+    auto it = known.find(key);
+    if (it == known.end()) {
+      std::vector<float> heights;
+      const auto cell = g_cells.find(key);
+      if (cell != g_cells.end()) for (zCPolygon* p : cell->second) if (fabsf(p->polyPlane.normal[1]) > 0.75f && !p->flags.sectorPoly && !p->lightmap) heights.push_back((p->vertex[0]->position[1] + p->vertex[1]->position[1] + p->vertex[2]->position[1]) / 3);
+      float low = 1e9f;
+      if (heights.size() > 8) { std::nth_element(heights.begin(), heights.begin() + heights.size() / 4, heights.end()); low = heights[heights.size() / 4]; }
+      it = known.emplace(key, low).first;
+    }
+    if (it->second < 1e8f) squares.push_back(it->second);
+  }
+  if (squares.empty()) return answer = at[1] - 300;
+  std::nth_element(squares.begin(), squares.begin() + squares.size() / 3, squares.end());
+  return answer = std::max(squares[squares.size() / 3], g_sea);
+}
 void Scene_Steps(const float eye[3], std::vector<Step>& out) {
   out.clear();
   if (!ogame || !ogame->GetGameWorld() || !ogame->GetGameWorld()->voblist_npcs) return;

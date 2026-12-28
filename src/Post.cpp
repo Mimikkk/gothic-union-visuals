@@ -52,8 +52,8 @@ static IDirect3DVertexShader9* g_vs = nullptr;
 static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock", "VS_Plant", "VS_WorldLeaf", "VS_Wall", "VS_Fall", "VS_Mist", "VS_Clutter" };
 enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, VS_ROCK, VS_PLANT, VS_WORLDLEAF, VS_WALL, VS_FALL, VS_MIST, VS_CLUTTER, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Fall", "PS_Wall", "PS_Around", "PS_Mist", "PS_Body", "PS_Clutter" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, FALL, WALL, AROUND, MIST, BODY, CLUTTER, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Fall", "PS_Wall", "PS_Around", "PS_Mist", "PS_Body", "PS_Clutter", "PS_Fog" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, FALL, WALL, AROUND, MIST, BODY, CLUTTER, FOG, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -254,11 +254,17 @@ static void ReliefFog() {
   SetFrame();
 }
 
-static void SetDetail() {
+static int g_stuff = 3;
+void Post_Stuff(int kind) { g_stuff = kind; }
+static void SetDetail(bool lit) {
   IDirect3DTexture9* const picture = g_detailKind >= 0 ? g_detail[g_detailKind] : nullptr;
   const float strength[4] = { picture ? g_set.detail : 0, g_detailWorld, 0, g_turned ? 1.0f : 0.0f };
   g_device->SetPixelShaderConstantF(74, strength, 1);
   if (picture) g_device->SetTexture(5, picture);
+  // no moss on things that people carry or live with, and none on walls with a light map: those are inside
+  const bool grows = (g_stuff == 0 || g_stuff == 5) && !lit;
+  const float stuff[4] = { (float)g_stuff, g_set.materials, grows ? g_set.clutter * (g_detailWorld > 0 ? 1.0f : 0.8f) : 0, std::min(g_set.relief, 1.5f) };
+  g_device->SetPixelShaderConstantF(89, stuff, 1);
 }
 
 // Plants get their corners moved by the wind. Direct3D would do the light, so the shader has to do that as well
@@ -354,6 +360,8 @@ float Post_WallPicture(IDirect3DTexture9* picture, bool turned, int grain) {
   g_device->SetPixelShaderConstantF(62, size, 1);
   g_device->SetPixelShaderConstantF(74, detail, 1);
   if (g_detail[grain]) g_device->SetTexture(5, g_detail[grain]);
+  const float stuff[4] = { (float)grain, g_set.materials, grain == 0 ? g_set.clutter : 0, std::min(g_set.relief, 1.5f) };
+  g_device->SetPixelShaderConstantF(89, stuff, 1);
   return size[0];
 }
 // Cliffs are drawn by the shader of the relief, with the numbers that the ground of the world had in this picture
@@ -371,6 +379,9 @@ void Post_CliffEnd(const View& eye) { g_device->SetPixelShaderConstantF(3, &eye.
 static bool g_putPlant = false;
 // what the game wanted: does it write distances
 static DWORD g_putDepth = TRUE;
+static IDirect3DTexture9* g_around[2] = {}, * g_fogMap = nullptr;
+static int g_aroundNow = 0;
+static float g_aroundCenter[4] = {};
 static IDirect3DBaseTexture9* g_put[3] = {};
 static int g_putCount = 0;
 static bool ReliefOn() {
@@ -432,7 +443,7 @@ static bool ReliefOn() {
       g_device->SetTexture(1, h.texture);
       g_device->SetPixelShader(g_ps[kind == 2 ? RELIEFLIT : g_fastRelief ? (g_body ? BODY : RELIEFFAST) : RELIEF]);
       const float size[4] = { (float)std::clamp<UINT>(std::max(d.Width, d.Height), 16, 512), 0, 0, 0 };
-      if (g_fastRelief) { g_device->SetPixelShaderConstantF(62, size, 1); ReliefFog(); SetDetail(); }
+      if (g_fastRelief) { g_device->SetPixelShaderConstantF(62, size, 1); ReliefFog(); SetDetail(kind == 2); }
       // the trunk of a tree leans with it
       g_putPlant = g_plant && kind == 1 && (fvf & D3DFVF_NORMAL) && PlantShader(fvf, false);
     }
@@ -469,10 +480,26 @@ static HRESULT WINAPI DrawIndexed_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE t
 void Post_ReliefLight(const float sun[4], const float lamp[4], const float up[4]) {
   memcpy(g_reliefUp, up, 16);
   memcpy(g_reliefSun, sun, 16); memcpy(g_reliefLamp, lamp, 16); }
+static void PrepareSurfaces(const Place& place);
 void Post_World(const Place& place) {
   if (Post_OwnWind()) PreparePlants(place);
   memcpy(g_reliefRows, place.world, 48);
+  PrepareSurfaces(place);
   if (g_device && !g_is11 && !g_broken && g_vs && g_set.detail > 0) for (int i = 0; i < 4; i++) if (!g_detail[i] && !g_noDetail) { const char name[] = { 'D', 'E', 'T', 'A', 'I', 'L', (char)('0' + i), 0 }; g_detail[i] = Painted(g_device, name); g_noDetail |= !g_detail[i]; }
+}
+// what the world needs for things that shine and for moss: the noise, and what has been seen around the camera
+static void PrepareSurfaces(const Place& place) {
+  if (!g_device || g_is11 || g_broken || !g_vs || !g_noise) return;
+  BindNoise();
+  const bool known = g_around[0] && g_aroundCenter[3] > 0;
+  g_device->SetTexture(10, known ? g_around[g_aroundNow] : nullptr);
+  g_device->SetSamplerState(10, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
+  g_device->SetSamplerState(10, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+  for (auto f : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(10, f, D3DTEXF_LINEAR);
+  g_device->SetSamplerState(10, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+  const float at[4] = { g_aroundCenter[0], g_aroundCenter[1], g_aroundCenter[2], known ? 1.0f : 0.0f };
+  g_device->SetPixelShaderConstantF(90, at, 1);
+  g_device->SetPixelShaderConstantF(36, place.above, 1);
 }
 void Post_Detail(int kind, bool world) { g_detailKind = kind; g_detailWorld = kind == 2 ? 2.0f : world ? 1.0f : 0.0f; }
 void Post_Crown(const float* crown) { if (crown) memcpy(g_crown, crown, 32); else memset(g_crown, 0, 32); }
@@ -527,7 +554,6 @@ static HRESULT WINAPI SetMaterial_h(IDirect3DDevice9* device, const D3DMATERIAL9
   return Hook_SetMaterial(device, &m);
 }
 
-static IDirect3DTexture9* g_around[2] = {};
 static void DropTextures() {
   if (g_depthSurface && g_device) {
     IDirect3DSurface9* now = nullptr;
@@ -547,6 +573,8 @@ static void DropTextures() {
   Grass_Drop();
   Litter_Drop();
   Clutter_Drop();
+  Waves_Drop();
+  Drop(g_fogMap);
   Rock_Drop();
   Sparks_Drop();
   g_sunMap = g_sunMapFar = nullptr;
@@ -754,6 +782,7 @@ static bool MakeTextures(const D3DSURFACE_DESC& d) {
   if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_air, nullptr))) return Fail("air", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_half, nullptr))) return Fail("half size", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_clouds, nullptr))) return Fail("clouds", hr);
+  if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_fogMap, nullptr))) return Fail("fog", hr);
   for (auto& t : g_fire) if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("shadows of fires", hr);
   for (auto& t : g_steady) if (FAILED(hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("smoothing over time", hr);
   g_steadyFull = false;
@@ -1008,6 +1037,7 @@ static bool Ready() {
   return g_device && !g_broken && (g_vs || Compile());
 }
 
+static unsigned g_wavesAt = 0;
 static float g_shore[4] = { -1e6f, -1e6f, 0, 0 };
 // where there is water around the camera: s13, and its place in c88
 static void BindWet(const Place& place) {
@@ -1039,14 +1069,14 @@ static void BindWet(const Place& place) {
 
 // What stands around the camera, in all directions, remembered from earlier pictures: a mirror needs what is beside the screen as well
 
-static int g_aroundNow = 0;
 static unsigned g_aroundAt = 0, g_aroundWorld = 0;
-static float g_aroundCenter[4] = {}, g_aroundLight = 0;
+static float g_aroundLight = 0;
 static Lamps g_waterLamps{};
 static float g_sunNumbers[7][4] = {};
 static float g_inside[4] = {};
+static const float none7[28] = {};
 static void BindNoise() {
-  g_device->SetTexture(9, g_noise);
+  g_device->SetTexture(9, g_noise); // see also PrepareSurfaces
   for (auto s : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(9, s, D3DTADDRESS_WRAP);
   for (auto s : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(9, s, D3DTEXF_LINEAR);
   g_device->SetSamplerState(9, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
@@ -1146,7 +1176,20 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   const int fireCount = g_set.fireShadows > 0 ? (int)lamps.light[3] : 0;
   const float fires[4] = { (float)fireCount, 0, 0, fireCount ? g_set.fireShadows : 0 };
   g_device->SetPixelShaderConstantF(65, fires, 1);
-  if (g_set.corners > 0 || g_set.bounce > 0 || fireCount) PassTo(HALF, g_copy, g_half);
+  const float contact[4] = { g_set.contact, g_set.water, 0, 0 };
+  g_device->SetPixelShaderConstantF(91, contact, 1);
+  if (g_set.corners > 0 || g_set.bounce > 0 || fireCount) {
+    // the picture before, for light that goes on
+    float numbers2[4][4] = {};
+    memcpy(numbers2[0], g_earlier, 48);
+    float far_ = 0;
+    for (int i = 0; i < 3; i++) far_ += (place.world[i][3] - g_earlier[i][3]) * (place.world[i][3] - g_earlier[i][3]);
+    numbers2[3][2] = g_steadyOn && g_steadyFull && g_set.bounce > 0 && far_ < 150.0f * 150.0f ? 1.0f : 0.0f;
+    g_device->SetPixelShaderConstantF(67, numbers2[0], 4);
+    g_device->SetTexture(1, g_steady[g_steadyNow]);
+    PassTo(HALF, g_copy, g_half);
+    g_device->SetTexture(1, nullptr);
+  }
   if (fireCount) {
     PassTo(FIRE, g_half, g_fire[0]);
     PassTo(CORNERBLUR, g_fire[0], g_fire[1], 1, 0);
@@ -1262,7 +1305,7 @@ static void LookAround(const Place& place) {
 }
 // water is near, but not on the screen: when the player turns to it, the mirror has to know what was here
 void Post_LookAround(const View& eye, const Place& place) {
-  if (g_set.water <= 0 || Post_ShowShade() || g_is11 || !Ready() || !g_depthSurface || (g_aroundAt == g_picture && g_around[0])) return;
+  if ((g_set.water <= 0 && g_set.materials <= 0) || Post_ShowShade() || g_is11 || !Ready() || !g_depthSurface || (g_aroundAt == g_picture && g_around[0])) return;
   IDirect3DSurface9* depth = nullptr;
   g_device->GetDepthStencilSurface(&depth);
   const bool ours = IsOurDepth(depth);
@@ -1346,7 +1389,10 @@ void Post_WaterEnd(const View& eye, const Sun& sun, const Place& place) {
     g_device->SetTexture(3, g_around[g_aroundNow]);
     g_device->SetSamplerState(3, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
   }
+  if (g_wavesAt != g_picture) { g_wavesAt = g_picture; Waves_Update(g_device, place, g_shore[0], g_shore[1], place.weather[1] > 0 ? place.rain[2] : 0); }
+  Waves_Bind(g_device, g_set.waves);
   s.Finish(WATER, g_copy);
+  for (int slot : { 8, 14, 15 }) g_device->SetTexture(slot, nullptr);
   Profile_Mark("water");
 }
 
@@ -1449,9 +1495,46 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
   }
   else g_device->SetTexture(10, nullptr);
   Profile_Mark("air");
+  // fog in the valleys, smoke in rooms
+  float fog[4] = {};
+  if (s.deep && g_set.fog > 0 && g_noise) {
+    const float at[3] = { place.world[0][3], place.world[1][3], place.world[2][3] };
+    static float base = 0;
+    static unsigned known = 0;
+    const float low = Scene_Low(at);
+    // it does not jump when the camera comes to another square
+    if (known != Scene_Known()) { known = Scene_Known(); base = low; }
+    base += (low - base) * 0.01f;
+    const float hour = place.hour, morning = std::clamp(1 - fabsf(hour - 6.0f) / 3.5f, 0.0f, 1.0f), evening = std::clamp(1 - fabsf(hour - 21.0f) / 3.0f, 0.0f, 1.0f), night = hour < 5 || hour > 21 ? 1.0f : 0.0f;
+    const float much = 0.40f + 0.95f * morning + 0.55f * evening + 0.35f * night + 0.65f * place.weather[1] + 0.35f * place.clouds[1];
+    fog[0] = base; fog[1] = 230 + 160 * std::min(much, 1.5f); fog[2] = place.rain[3] * g_set.fog * much / 5200; fog[3] = (0.05f * place.rain[3] + 0.55f * (1 - place.rain[3])) * g_set.fog / 5200;
+    g_device->SetPixelShaderConstantF(92, fog, 1);
+    const Lamps flames = g_waterLamps.AtSource(false);
+    g_device->SetPixelShaderConstantF(8, flames.light, 25);
+    g_device->SetPixelShaderConstantF(41, g_sunMap && g_sunMapFar ? g_sunNumbers[0] : none7, 7);
+    BindNoise();
+    g_device->SetTexture(6, g_sunMap);
+    g_device->SetTexture(7, g_sunMapFar);
+    for (int slot : { 6, 7 }) {
+      for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(slot, a, D3DTADDRESS_CLAMP);
+      for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(slot, a, D3DTEXF_POINT);
+    }
+    PassTo(FOG, picture, g_half);
+    PassTo(CORNERBLUR, g_half, g_fogMap, 1, 0);
+    PassTo(CORNERBLUR, g_fogMap, g_half, 0, 1);
+    g_device->SetTexture(6, nullptr);
+    g_device->SetTexture(7, nullptr);
+    g_device->SetTexture(8, g_half);
+    for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(8, a, D3DTADDRESS_CLAMP);
+    for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(8, a, D3DTEXF_LINEAR);
+    g_device->SetSamplerState(8, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+  }
+  else g_device->SetPixelShaderConstantF(92, fog, 1);
+  Profile_Mark("fog");
   g_device->SetTexture(1, g_small[0]);
   g_device->SetPixelShaderConstantF(64, g_inside, 1);
   s.Finish(FINAL, picture);
+  g_device->SetTexture(8, nullptr);
   g_device->SetTexture(10, nullptr);
   g_device->SetTexture(12, nullptr);
   Profile_Mark("final");
