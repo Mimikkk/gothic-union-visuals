@@ -19,3 +19,5 @@ target_link_libraries(zVisuals PRIVATE gothic_api union_api_lib)
 target_compile_options(zVisuals PRIVATE /bigobj /W3 /wd4005 /wd4996 /utf-8)
 target_compile_definitions(zVisuals PRIVATE _CRT_SECURE_NO_WARNINGS)
 
+# names for the sampling profiler
+target_link_options(zVisuals PRIVATE /MAP)

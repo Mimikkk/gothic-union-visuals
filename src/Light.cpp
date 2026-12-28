@@ -440,6 +440,46 @@ struct Slow {
   float To(float goal, float seconds, float passed) { now += std::clamp(goal - now, -passed / seconds, passed / seconds); return now; }
 };
 
+// ---- the weather that was chosen in the panel. The engine works out how hard it rains from two moments of the day. They are only
+// changed while it does so: neither a save nor a script ever sees ours
+static int g_weather = 0;
+static float g_rainNow = 0;
+int Weather() { return g_weather; }
+void SetWeather(int kind) {
+  if (kind == g_weather) return;
+  zCSkyControler_Outdoor* sky = g_weather ? nullptr : Sky();
+  if (sky) g_rainNow = std::clamp(sky->rainFX.outdoorRainFXWeight, 0.0f, 1.0f);
+  g_weather = kind;
+  Log("weather: %d", kind);
+}
+void __fastcall ProcessRain_h(zCSkyControler_Outdoor*, void*);
+static auto Hook_ProcessRain = Union::CreateHook((void*)At(0x005C0DC0, 0x005EAF30), &ProcessRain_h, Union::HookType::Hook_Detours);
+void __fastcall ProcessRain_h(zCSkyControler_Outdoor* sky, void* edx) {
+  static ULONGLONG before = 0;
+  const ULONGLONG time = GetTickCount64();
+  const float passed = std::min((time - before) / 1000.0f, 0.5f);
+  before = time;
+  if (!g_weather || !sky || sky != Sky()) { Hook_ProcessRain(sky, edx); return; }
+  static const float kinds[] = { 0, 0, 0.45f, 1 };
+  g_rainNow += std::clamp(kinds[g_weather] - g_rainNow, -passed / 3, passed / 3);
+  const auto game = sky->rainFX;
+  // it comes and goes within a fifth of the time between the two
+  sky->rainFX.timeStartRain = g_rainNow > 0.001f ? sky->masterTime - g_rainNow * 0.2f : 2;
+  sky->rainFX.timeStopRain = sky->rainFX.timeStartRain + 1;
+#if !defined(__G1)
+  const int never = sky->m_bDontRain;
+  sky->m_bDontRain = FALSE;
+#endif
+  Hook_ProcessRain(sky, edx);
+  sky->rainFX.timeStartRain = game.timeStartRain;
+  sky->rainFX.timeStopRain = game.timeStopRain;
+#if !defined(__G1)
+  sky->m_bDontRain = never;
+  sky->rainFX.m_bRaining = game.m_bRaining;
+  sky->rainFX.m_iRainCtr = game.m_iRainCtr;
+#endif
+}
+
 static float g_open = 1;
 float SunOpen() { return g_open; }
 Place PlaceNow(zCCamera& camera) {
@@ -484,7 +524,8 @@ Place PlaceNow(zCCamera& camera) {
   // for tests: ZVISUALS_RAIN = how hard it rains, in percent
   static const int testRain = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_RAIN", v, sizeof(v)) > 0 ? atoi(v) : -1; }();
   const float rain = testRain >= 0 ? testRain / 100.0f : dry ? 0 : std::clamp(sky->rainFX.outdoorRainFXWeight, 0.0f, 1.0f);
-  const float soaked = wet.To(rain > 0.1f ? 1.0f : 0.0f, rain > 0.1f ? 60.0f : 240.0f, passed);
+  // (nobody who changes the weather by hand wants to wait for that)
+  const float soaked = wet.To(rain > 0.1f ? 1.0f : 0.0f, g_weather ? 6.0f : rain > 0.1f ? 60.0f : 240.0f, passed);
   r.weather[1] = g_set.wet * soaked * open;
 
   // from four to nine in the morning, most of it at six. The day of the sky begins at noon
