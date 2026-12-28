@@ -59,6 +59,11 @@ namespace ENGINE {
   void Ground_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, float strength);
   void Ground_Drop();
 
+  // Pieces.cpp: limbs that are cut off
+  void Pieces_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, const std::vector<PieceNow>& pieces);
+  void Crystals_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, const std::vector<PieceCorner>& corners);
+  void Pieces_Drop();
+
   // Round.cpp: rounder people, animals and trunks
   int Round_Level();
   bool Round_Make(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, bool indexed, INT base, UINT start, UINT count, const void** points, const void** corners, UINT* pointCount, UINT* triangles);

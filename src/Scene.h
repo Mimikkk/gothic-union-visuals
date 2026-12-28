@@ -53,6 +53,16 @@ namespace ENGINE {
   // ground outdoors with its picture: a square and, for the borders, what lies around it (mine = false). kind: 0 grass and forest, 1 sand and earth, 2 paths
   struct GroundTriangle { float p[3][5], light[3]; const void* picture; int kind; bool mine; };
   bool Scene_CopyGround(int x, int z, std::vector<GroundTriangle>& out);
+  // Wounds.cpp: blood on its way or on the ground, and limbs that are cut off
+  struct BloodSpot { float at[3], n[3], v[3], size, age; bool lies; };
+  const std::vector<BloodSpot>& Wounds_Blood();
+  struct PieceCorner { float at[3], u, v, n[3]; DWORD set; };
+  struct PieceNow { const void* name; const PieceCorner* corners; int count; };
+  const std::vector<PieceNow>& Wounds_Pieces();
+  const std::vector<PieceCorner>& Wounds_Crystals();
+  // Post.cpp: from now on Post_TextureOf(name) is the picture with this number of the body that was drawn last
+  void Post_NameBody(const void* name, int order);
+  bool Post_Knows(const void* name);
   // for tests: a place with much of one kind of soil (the number-th best square)
   bool Scene_BestPlace(int kind, int number, float at[3]);
   // the height of the low land around a place: where fog collects

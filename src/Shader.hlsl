@@ -579,6 +579,10 @@ float Gust(float2 at) {
 
 // Grass: two crossed cards for each tuft. x: how far it reaches, y: how high it is
 float4 GrassSet : register(c48);
+// x: how strongly the ground is lifted, see VS_Ground
+float4 Lifted : register(c93);
+// what it is made of: 0 stone, 1 soil, 2 wood, 3 cloth and leather, 4 metal, 5 bark. How strong that is, how much moss grows, shadows of the relief on itself
+float4 Stuff : register(c89);
 // people and animals, then things that lie there: place, radius
 float4 Feet[24] : register(c100);
 // the light of this hour where the world has none and where it has all
@@ -626,7 +630,7 @@ void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0
   float A = View.y / (View.y - View.x);
   // one that has sunk is not drawn
   // the ground below may have been lifted a little, see VS_Ground
-  float over = 11 * saturate(2.4 - away / 1100);
+  float over = 8 * Lifted.x * saturate((3000 - away) / 800);
   o = small <= 0 || FromWorld(root.xyz - eye).z < 5 ? float4(0, 0, -2, 1) : Seat(float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A * p.z / max(p.z - over, View.x * 0.5), p.z));
   // two rows of four pictures
   float row = kind > 3.5 ? 1 : 0;
@@ -664,11 +668,12 @@ void VS_Litter(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLOR
   float3 eye = float3(World[0].w, World[1].w, World[2].w);
   float away = length(at.xyz - eye);
   w = at.xyz;
+  // the ground below may have been lifted a little, see VS_Ground: things on it go up as well
+  w.y += Lifted.x * 3.5 * (Noises(w.xz / 205).x * 0.60 + Noises(w.xz / 83 + 9.3).x * 0.40) * saturate((3000 - away) / 800);
   float3 p = FromWorld(w - eye);
   float A = View.y / (View.y - View.x);
   // (never leave out single corners: the triangle would reach over half of the screen)
-  // the ground below may have been lifted a little, see VS_Ground
-  o = CloserThan(p, 9 * saturate(2.4 - away / 1100));
+  o = CloserThan(p, 6 * Lifted.x * saturate((3000 - away) / 800));
   n = turned.rgb * 2 - 1;
   // for a stone x is the height above the ground
   t = float4(what.b > 0.5 ? what.r * 2 - 1 : turned.a * 2 - 1, what.g * 2 - 1, what.b, away);
@@ -973,9 +978,9 @@ float4 WallSet : register(c76);
 float GroundBump(float2 w) { return saturate(Noises(w / 205).x * 0.60 + Noises(w / 83 + 9.3).x * 0.40); }
 void VS_Ground(float3 at : POSITION, float2 u : TEXCOORD0, float4 set : COLOR0, out float4 o : POSITION, out float4 light : COLOR0, out float2 uv : TEXCOORD0, out float3 p : TEXCOORD1, out float3 round_ : TEXCOORD2) {
   float3 eye = float3(World[0].w, World[1].w, World[2].w);
-  float away = length(at - eye), much = WallSet.x * set.r * saturate(2.4 - away / 1100);
-  // feet and things press it down
-  for (int i = 0; i < 24; i++) { float l = length(at.xz - Feet[i].xz); if (Feet[i].w > 1 && abs(at.y - Feet[i].y) < 120) much *= smoothstep(0.45, 1.25, l / max(Feet[i].w, 1)); }
+  float away = length(at - eye), much = WallSet.x * set.r * saturate((3000 - away) / 800);
+  // Things that lie there press it down. Feet do not: the ground would sink and rise with every step
+  for (int i = 8; i < 24; i++) { float l = length(at.xz - Feet[i].xz); if (Feet[i].w > 1 && abs(at.y - Feet[i].y) < 120) much *= smoothstep(0.45, 1.25, l / max(Feet[i].w, 1)); }
   float h = GroundBump(at.xz), hx = GroundBump(at.xz + float2(14, 0)), hz = GroundBump(at.xz + float2(0, 14));
   p = FromWorld(at + float3(0, h * much, 0) - eye);
   o = Closer(p, 0.3 + p.z * 0.0007);
@@ -984,6 +989,15 @@ void VS_Ground(float3 at : POSITION, float2 u : TEXCOORD0, float4 set : COLOR0, 
   uv = u;
   // hollows get less of the sky
   light = float4(lerp(GrassLight[0].rgb, GrassLight[1].rgb, set.a) * lerp(1, 0.80 + 0.36 * h, saturate(much / 5)), 1);
+}
+// A limb that was cut off, see Wounds_DrawPieces. set: r = flesh, a = light
+void VS_Piece(float3 at : POSITION, float2 u : TEXCOORD0, float3 n : NORMAL, float4 set : COLOR0, out float4 o : POSITION, out float4 light : COLOR0, out float2 uv : TEXCOORD0, out float3 p : TEXCOORD1, out float3 round_ : TEXCOORD2, out float4 more : TEXCOORD3) {
+  p = FromWorld(at - float3(World[0].w, World[1].w, World[2].w));
+  o = CloserThan(p, 0);
+  round_ = FromWorld(n);
+  uv = u;
+  light = float4(lerp(GrassLight[0].rgb, GrassLight[1].rgb, set.a) * (0.75 + 0.25 * n.y), 1);
+  more = float4(at, set.r);
 }
 // Walls, roofs and beams: the height map of their picture moves the corners
 sampler WallHeights : register(s1);
@@ -1055,11 +1069,12 @@ float4 PS_Wall(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD
   float dy = tex2Dlod(Soft, float4(uv + float2(0, step_), 0, lod)).r - tex2Dlod(Soft, float4(uv - float2(0, step_), 0, lod)).r;
   float around = tex2Dlod(Soft, float4(uv, 0, lod + 2.6)).r, wide = tex2Dlod(Soft, float4(uv, 0, 12)).r;
   float there = saturate(1.7 - pixel / 4);
-  float3 slope = (gu * dx + gv * dy) / (2 * step_) * WallSet.x * 1.15 * there;
-  slope *= min(1, 1.9 / max(length(slope), 0.001));
+  float carve = min(Stuff.y, 1.6);
+  float3 slope = (gu * dx + gv * dy) / (2 * step_) * WallSet.x * (1.15 + 0.85 * carve) * there;
+  slope *= min(1, (1.9 + 0.8 * carve) / max(length(slope), 0.001));
   // and the grain, only for the light
   float4 fine = tex2Dgrad(Soft, uv, ux, uy);
-  slope += (gu * (fine.g - 0.5) + gv * (fine.b - 0.5)) * 190 * saturate(1.5 - away / 1500);
+  slope += (gu * (fine.g - 0.5) + gv * (fine.b - 0.5)) * (190 + 170 * carve) * saturate(1.5 - away / 1500);
   float3 bent = normalize(n - slope), sun = normalize(ToWorld(SunWay.xyz) + float3(0, 0.0001, 0));
   float shines = saturate(Clouds.w) * (1 - 0.8 * Clouds.y), out_ = dot(sun, n);
   // a stone throws its shadow
@@ -1071,7 +1086,10 @@ float4 PS_Wall(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD
     shade = lerp(1, shade, there);
   }
   // deep places get little of the sky
-  float low = saturate((around - h) * 3.2 + (wide - h) * 1.1), hollow = lerp(1, lerp(1.10, 0.36, low), there);
+  float low = saturate((around - h) * 3.2 + (wide - h) * 1.1), hollow = lerp(1, lerp(1.10 + 0.10 * carve, 0.36 - 0.16 * min(carve, 1.3), saturate(low * (1 + 0.6 * carve))), there);
+  // the joints between stones and boards are narrow and black, and the edges beside them catch the light
+  float beside = tex2Dlod(Soft, float4(uv, 0, lod + 1.5)).r;
+  hollow *= lerp(1, (1 - 0.60 * smoothstep(0.03, 0.22, beside - h) * min(carve, 1.3)) * (1 + 0.32 * smoothstep(0.03, 0.22, h - beside) * carve), saturate(2 - away / 1800));
   float3 c = tex2Dgrad(Picture, uv, ux, uy).rgb, soft = tex2Dlod(Picture, float4(uv, 0, max(lod + 2.2, 4))).rgb, mean = tex2Dlod(Picture, float4(uv, 0, 12)).rgb;
   // the shadows that are painted into the picture make room for the real ones
   c = lerp(c, c * (dot(mean, kLight) + 0.04) / (dot(soft, kLight) + 0.04), 0.35);
@@ -1085,12 +1103,12 @@ float4 PS_Wall(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD
   [branch] if (away < 900 && Detail.x > 0) {
     float2 q = uv * 5;
     float4 g = tex2Dgrad(DetailMap, q, ux * 5, uy * 5);
-    c *= 1 + (g.a - 0.5) * 0.9 * saturate(1.4 - away / 650) * Detail.x;
+    c *= 1 + (g.a - 0.5) * (0.9 + 0.7 * carve) * saturate(1.4 - away / 650) * Detail.x;
   }
   // the upper edge of a stone against its lower one: in the shade this is all the light that shows its shape
-  float sky = FromSky(bent.y) / FromSky(clamp(n.y, -0.3, 0.8)) * hollow * (1 + 0.55 * clamp(bent.y - n.y, -0.8, 0.8));
+  float sky = FromSky(bent.y) / FromSky(clamp(n.y, -0.3, 0.8)) * hollow * (1 + (0.55 + 0.35 * carve) * clamp(bent.y - n.y, -0.8, 0.8));
   float3 much = sky + shines * 1.25 * (saturate(dot(bent, sun)) * shade - saturate(out_) * 0.62) * float3(1.06, 1.0, 0.90);
-  c *= (Golden(light.rgb) + 0.02) * max(much, 0.20) * lerp(1.90, 1.20, saturate(dot(light.rgb, kLight) * 2.2));
+  c *= (Golden(light.rgb) + 0.02) * max(much, 0.20 - 0.09 * min(carve, 1.3)) * lerp(1.90, 1.20, saturate(dot(light.rgb, kLight) * 2.2));
   c = lerp(saturate(c), Above.rgb, FogKept(away, Sea.y, Sea.z));
   return float4(c, 1);
 }
@@ -1702,8 +1720,6 @@ float4 HeightSize : register(c62);
 // the crown of a tree: middle and radius, seen from the camera. y: a number of its own
 float4 Crown : register(c72);
 float4 CrownOwn : register(c73);
-// what it is made of: 0 stone, 1 soil, 2 wood, 3 cloth and leather, 4 metal, 5 bark. How strong that is, how much moss grows, shadows of the relief on itself
-float4 Stuff : register(c89);
 // what has been seen around the camera (PS_Around), for things that shine. w: 1 = there is some
 float4 AroundAt : register(c90);
 sampler Mirrored : register(s10);
@@ -1723,10 +1739,10 @@ float3 EnvAt(float3 way, float rough) {
 }
 // Beams are much darker than the plaster between them. 1 = a beam
 float BeamAt(float2 q, float lod, float mean) { return smoothstep(0.92, 0.66, dot(tex2Dlod(Picture, float4(q, 0, lod)).rgb, kLight) / mean); }
-float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform bool fast) {
+float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform bool fast, uniform bool person) {
   light.rgb = Golden(light.rgb);
   bool beams = false;
-  if (fast) beams = Detail.w > 0.5;
+  if (fast && !person) beams = Detail.w > 0.5;
   float2 ux = ddx(uv), uy = ddy(uv);
   float3 px = ddx(p), py = ddy(p), n = cross(px, py);
   n = normalize(n);
@@ -1738,10 +1754,13 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
   float3 gu = (a * ux.x + b * uy.x) / det, gv = (a * ux.y + b * uy.y) / det;
   float away = length(p);
   float3 v = p / away;
-  float into = max(-dot(v, n), 0.30), steep = saturate(1.25 - abs(dot(n, ReliefUp.xyz)) * 1.6), most_ = Relief.x * (1 + 0.35 * steep * saturate(Relief.x * 0.4)) * (beams ? 2.0 : 1), deep = most_ * saturate((1 - away / (Relief.y * (1 + steep))) * 2);
+  // stone, wood and bark are cut deep, the rest only a little
+  float carve = 0;
+  if (fast) carve = min(Stuff.y, 1.6) * (beams ? 0 : Stuff.x < 0.5 || Stuff.x > 4.5 || (Stuff.x > 1.5 && Stuff.x < 2.5) ? 1 : Stuff.x > 3.1 && Stuff.x < 3.4 ? 0 : 0.35);
+  float into = max(-dot(v, n), 0.30), steep = saturate(1.25 - abs(dot(n, ReliefUp.xyz)) * 1.6), most_ = Relief.x * (1 + 0.35 * steep * saturate(Relief.x * 0.4)) * (beams ? 2.0 : 1) * (1 + 0.8 * carve), deep = most_ * saturate((1 - away / (Relief.y * (1 + steep))) * 2);
   // Close to a wall one pixel of the height map covers many of the screen, and it would look like melted wax
   float drawn = 1;
-  if (fast) { drawn = lerp(0.30, 1, saturate(max(length(ux), length(uy)) * HeightSize.x * 1.6)); deep *= drawn; }
+  if (fast) { drawn = lerp(0.30 + 0.20 * saturate(carve), 1, saturate(max(length(ux), length(uy)) * HeightSize.x * 1.6)); deep *= drawn; }
   if (fast) {
     // most of the picture is too far away for depth: the plain texture and a little gloss
     [branch] if (deep <= 0.001) {
@@ -1771,12 +1790,12 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
     steps = clamp(ceil(length(slide) * HeightSize.x / exp2(lod) * 0.8), 3, STEPS);
   }
   float beamLod = lod + 1.7, plaster = 1;
-  if (fast) { [branch] if (beams) { plaster = max(dot(tex2Dlod(Picture, float4(uv, 0, 12)).rgb, kLight), 0.02); steps = STEPS; } }
+  if (fast && !person) { [branch] if (beams) { plaster = max(dot(tex2Dlod(Picture, float4(uv, 0, 12)).rgb, kLight), 0.02); steps = STEPS; } }
   float2 q = uv - slide * 0.5, qs = slide / steps, best = q;
   float level = 1, before = 0, open = 1;
   for (int i = 0; i < STEPS; i++) {
     float h = fast ? tex2Dlod(Soft, float4(q, 0, lod)).r : tex2Dgrad(Soft, q, ux, uy).r;
-    if (fast) { [branch] if (beams) h = BeamAt(q, beamLod, plaster); }
+    if (fast && !person) { [branch] if (beams) h = BeamAt(q, beamLod, plaster); }
     float under = h - level;
     // the crossing lies between this step and the one before
     float k = saturate(under / max(under + before, 0.0001));
@@ -1790,7 +1809,7 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
   }
   best = lerp(best, q, open);
   float4 c = tex2Dgrad(Picture, best, ux, uy), r = tex2Dgrad(Soft, best, ux, uy);
-  if (fast) {
+  if (fast && !person) {
     [branch] if (beams) {
       float x = 1.5 / HeightSize.x;
       r.r = BeamAt(best, beamLod, plaster);
@@ -1803,13 +1822,22 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
   // slope of the height per cm. The table holds the difference over 2 / 256 of a picture
   // models bring round normals. Those of the world are flat
   n = dot(round_, round_) > 0.25 ? normalize(round_) : n;
-  float3 bent = normalize(n - (gu * (r.g - 0.5) + gv * (r.b - 0.5)) * 100 * most_ * (0.55 + 0.20 * steep) * part * lerp(1, drawn, 0.6));
+  float3 bent = normalize(n - (gu * (r.g - 0.5) + gv * (r.b - 0.5)) * 100 * most_ * (0.55 + 0.20 * steep) * (1 + 0.45 * carve) * part * lerp(1, drawn, 0.6));
+  // Skin is smooth: the picture of a face has eyes and shadows in it, which are no hills
+  float skin = 0;
+  if (person) {
+    [branch] if (Stuff.x > 3.1 && Stuff.x < 3.4) {
+      float high_ = max(c.r, max(c.g, c.b)) + 0.001, rich = (high_ - min(c.r, min(c.g, c.b))) / high_;
+      skin = smoothstep(0.14, 0.26, rich) * (1 - smoothstep(0.62, 0.78, rich)) * step(c.b, c.g) * step(c.g, c.r) * smoothstep(0.04, 0.16, high_);
+      bent = normalize(lerp(bent, n, 0.85 * skin));
+    }
+  }
   float3 toLamp = ReliefLamp.xyz - p;
   float far_ = length(toLamp), lamp = saturate(1 - far_ / ReliefLamp.w);
   toLamp /= max(far_, 1);
   float change = (dot(bent, ReliefSun.xyz) - dot(n, ReliefSun.xyz)) * ReliefSun.w * 0.75 + (dot(bent, toLamp) - dot(n, toLamp)) * lamp * 1.1;
   // without any light from the side: the camera itself, so that something remains
-  change += (dot(bent, -v) - dot(n, -v)) * 0.35;
+  change += (dot(bent, -v) - dot(n, -v)) * (0.35 + 0.45 * carve);
 
   // a little shadow behind what is high, as seen from the light
   float3 to = ReliefSun.xyz * ReliefSun.w * 0.7 + toLamp * lamp;
@@ -1830,22 +1858,23 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
   if (beams) r.r = 0.6;
   else for (int j = 1; j < 5; j++) dark = max(dark, tex2Dgrad(Soft, best + ls * j / 4, ux, uy).r - r.r - j * 0.125);
   float strong = saturate(ReliefSun.w * 0.7 + lamp);
-  float hollow = 1 - (1 - smoothstep(0.15, 0.62, r.r)) * 0.16 * part * saturate(Relief.x * 0.6);
+  dark *= 1 - skin;
+  float hollow = 1 - (1 - smoothstep(0.15, 0.62, r.r)) * (0.16 + 0.34 * min(carve, 1.3)) * (1 - skin) * part * saturate(Relief.x * 0.6);
   // near things: the picture has no more to show, so its heights are used once more, much smaller
   float fine = 0;
   if (fast) {
     // surfaces from close by have a grain of their own: 64 cm for each picture, and once more much finer
-    float near = saturate(1.3 - away / 700) * Detail.x;
+    float near = saturate(1.3 - away / 700) * Detail.x * (1 - skin);
     [branch] if (near > 0) {
       float2 dq, dx, dy;
       float3 side = gu / max(length(gu), 1e-6), up_ = gv / max(length(gv), 1e-6);
-      if (Detail.y > 1.5) {
+      if (!person && Detail.y > 1.5) {
         // whole powers of two, or the picture would slide when the camera moves
         float k = exp2(clamp(floor(-log2(max(length(gu), 1e-5) * 64) + 0.5), -3, 6));
         dq = best * k; dx = ux * k; dy = uy * k;
         if (tex2Dlod(Soft, float4(0.5, 0.5, 0, 12)).a > 0.5) { dq = dq.yx; dx = dx.yx; dy = dy.yx; float3 s = side; side = up_; up_ = s; }
       }
-      else if (Detail.y > 0.5) {
+      else if (!person && Detail.y > 0.5) {
         // on the plane that is closest to the wall
         float3 w = ToWorld(p) + float3(World[0].w, World[1].w, World[2].w), wn = abs(ToWorld(n)), wx = ToWorld(px), wy = ToWorld(py);
         if (wn.y > max(wn.x, wn.z)) { dq = w.xz; dx = wx.xz; dy = wy.xz; side = FromWorld(float3(1, 0, 0)); up_ = FromWorld(float3(0, 0, 1)); }
@@ -1857,10 +1886,10 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
       float4 g = tex2Dgrad(DetailMap, dq, dx, dy), g2 = tex2Dgrad(DetailMap, dq * 3.7 + 0.37, dx * 3.7, dy * 3.7);
       float close = saturate(1.6 - away / 170) * 0.7;
       float3 turned = side * ((g.r - 0.5) + (g2.r - 0.5) * close) + up_ * ((g.g - 0.5) + (g2.g - 0.5) * close);
-      float3 finer = normalize(bent + turned * 0.65 * near);
+      float3 finer = normalize(bent + turned * (0.65 + 0.75 * carve) * near);
       change += ((dot(finer, ReliefSun.xyz) - dot(bent, ReliefSun.xyz)) * ReliefSun.w * 0.75 + (dot(finer, toLamp) - dot(bent, toLamp)) * lamp * 1.1 + (dot(finer, -v) - dot(bent, -v)) * 0.45);
       bent = finer;
-      fine = ((g.a - 0.5) * 1.15 + (g2.a - 0.5) * 0.8 * close) * near;
+      fine = ((g.a - 0.5) * 1.15 + (g2.a - 0.5) * 0.8 * close) * near * (1 + 0.7 * carve);
     }
   }
   // gloss. Metal and stone are grey, and skin and cloth are not
@@ -1868,10 +1897,17 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
   float gloss = Relief.z * (0.04 + 0.60 * grey * saturate(most * 2.4 - 0.45) * saturate(r.r * 1.6 - 0.3)) + Relief.w * 0.45;
   float shine = pow(saturate(dot(bent, normalize(ReliefSun.xyz - v))), 26) * ReliefSun.w + pow(saturate(dot(bent, normalize(toLamp - v))), 22) * lamp * 1.5;
   // pictures of ground are often pale and flat. What lies deeper gets darker, what is high a little brighter
-  c.rgb *= 1 + (r.r - 0.55) * 0.22 * part * saturate(Relief.x * 0.6);
+  c.rgb *= 1 + (r.r - 0.55) * (0.22 + 0.42 * carve) * (1 - skin) * part * saturate(Relief.x * 0.6);
+  // Joints, cracks and gaps: what lies deeper than its surroundings gets no light, and edges catch it
+  if (fast && !person) {
+    [branch] if (carve > 0.3 && away < 4500) {
+      float around = tex2Dlod(Soft, float4(best, 0, lod + 2.6)).r * 0.6 + tex2Dlod(Soft, float4(best, 0, lod + 4)).r * 0.4, off = r.r - around, held = carve * saturate(2 - away / 2250);
+      c.rgb *= (1 - 0.72 * smoothstep(0.03, 0.30, -off) * min(held, 1.25)) * (1 + 0.42 * smoothstep(0.04, 0.28, off) * held);
+    }
+  }
   float metal = 0, mossy = 0;
   if (fast) {
-    [branch] if (Stuff.z > 0 && away < 2600) {
+    [branch] if (!person && Stuff.z > 0 && away < 2600) {
       // moss: on what looks up, in what lies deep, and in patches
       float3 mw = ToWorld(p) + float3(World[0].w, World[1].w, World[2].w), mn = ToWorld(bent);
       float3 ma = abs(ToWorld(n));
@@ -1884,7 +1920,7 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
     metal = Stuff.y * (Stuff.x > 3.5 && Stuff.x < 4.5 ? saturate(grey * 1.5 + 0.2) : Stuff.x > 2.5 && Stuff.x < 3.5 && Detail.y < 0.5 ? grey * grey * saturate(most * 2.4 - 0.40) * 0.85 : 0);
     c.rgb *= 1 - 0.45 * metal;
   }
-  c.rgb *= light.rgb * clamp(1 + change, 0.62, 1.40) * (1 - saturate(dark * 2.6) * (fast ? 0.5 + 0.22 * Stuff.w : 0.5) * strong * part) * hollow * (1 + fine);
+  c.rgb *= light.rgb * clamp(1 + change, 0.62 - 0.24 * min(carve, 1.3), 1.40 + 0.35 * carve) * (1 - saturate(dark * 2.6) * (fast ? 0.5 + 0.22 * Stuff.w : 0.5) * strong * part) * hollow * (1 + fine);
   c.rgb += light.rgb * shine * gloss * (0.35 + 0.65 * r.r) * (1 - mossy) * (1 - metal);
   if (fast) {
     [branch] if (Stuff.y > 0 && away < 2600) {
@@ -1905,12 +1941,12 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
   c.a *= light.a;
   return c;
 }
-float4 PS_Relief(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 round_ : TEXCOORD2) : COLOR { return ReliefColor(light, uv, p, round_, false); }
+float4 PS_Relief(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 round_ : TEXCOORD2) : COLOR { return ReliefColor(light, uv, p, round_, false, false); }
 // The same with real branches. That kind of shader has to add the fog by itself. rgb: its color, a: is there any. Then: begin, end, 1 = it counts the way and not only the depth
 float4 FogColor : register(c60);
 float4 FogRange : register(c61);
 float4 PS_ReliefFast(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 round_ : TEXCOORD2) : COLOR {
-  float4 c = ReliefColor(light, uv, p, round_, true);
+  float4 c = ReliefColor(light, uv, p, round_, true, false);
   c.rgb = lerp(saturate(c.rgb), FogColor.rgb, FogColor.a * FogKept(FogRange.z > 0.5 ? length(p) : p.z, FogRange.x, FogRange.y));
   return c;
 }
@@ -1918,6 +1954,8 @@ float4 PS_ReliefFast(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TE
 // ================================================================ bodies: skin and wounds
 // For each wound: place and kind + a random number, direction out of the skin and age in seconds, direction of the cut and size in cm
 float4 Wound[24] : register(c100);
+// where crystals of ice come out of the skin, and how thick they are
+float4 IceAt[20] : register(c125);
 // how many, strength of the skin, 1 = nothing in it bleeds
 float4 BodySet : register(c124);
 // from the noise in a texture: much shorter than working it out
@@ -1941,7 +1979,7 @@ float Hollow(int kind, float2 q, float size, float rough, float fine) {
   return saturate((rough * 0.6 + fine * 0.4 - 0.50) * 5) * saturate(1.05 - length(q) / (size * 0.60));
 }
 float4 PS_Body(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 round_ : TEXCOORD2) : COLOR {
-  float4 c = ReliefColor(light, uv, p, round_, true);
+  float4 c = ReliefColor(light, uv, p, round_, true, true);
   float3 lit = Golden(light.rgb), px = ddx(p), py = ddy(p), n = normalize(cross(px, py)), v = normalize(p);
   if (dot(n, p) > 0) n = -n;
   float3 flat_ = n;
@@ -1961,6 +1999,7 @@ float4 PS_Body(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD
   float behind = saturate(dot(v, ReliefSun.xyz) * 0.75 + 0.35) * ReliefSun.w * saturate(dot(n, ReliefSun.xyz) + 0.55) + saturate(dot(v, toLamp) * 0.75 + 0.35) * lamp * saturate(dot(n, toLamp) + 0.55);
   c.rgb += lit * (0.10 + 0.55 * c.rgb) * pow(1 - front, 3) * behind * 1.25 * BodySet.y;
 
+  float2 iceAt = 0;
   float deep = 0, blood = 0, bruise = 0, burnt = 0, raw = 0, ember = 0, ice = 0, fresh = 0, stripes = 0, bone = 0, spot = 0;
   [unroll] for (int i = 0; i < 8; i++) {
     float3 d = p - Wound[i * 3].xyz;
@@ -1986,8 +2025,19 @@ float4 PS_Body(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD
         spot = max(spot, crack * smoothstep(0.3, 0.6, mask));
       }
       else if (kind == 4) {
-        float a = Grain(q * 0.13 + seed), b = Fleck(q * 1.7 + seed);
-        ice = max(ice, saturate((1.25 - length(d) / size * (0.7 + 0.8 * a)) * 1.7) * saturate(0.35 + age * 1.5) * (0.72 + 0.28 * b));
+        float m = saturate((1.20 - length(d) / size * (0.6 + 0.9 * Grain(q * 0.13 + seed))) * 1.5) * saturate(0.35 + age * 1.5);
+        if (m > ice) { ice = m; iceAt = q + float2(z * 0.6, z * 0.4) + seed; }
+      }
+      else if (kind == 7) {
+        // where a limb was: flesh in rings, the bone in the middle, and blood that runs from it
+        float far_ = length(d) / size, rough = Grain(q * 0.36 + seed), in_ = smoothstep(1.04, 0.84, far_ + (rough - 0.5) * 0.34);
+        if (in_ * 0.72 > deep) {
+          deep = in_ * (0.55 + 0.30 * rough);
+          stripes = Fleck(float2(len * 0.55, atan2(q.y, q.x) * 1.4) + seed);
+          bone = smoothstep(0.27, 0.20, len / size + (rough - 0.5) * 0.08) * in_;
+          fresh = exp(-age * 0.012);
+        }
+        blood = max(blood, saturate((1.75 - far_ - rough * 0.9) * 2.2));
       }
       else {
         float rough = Grain(q * 0.33 + seed), fine = Fleck(q * 1.6 + seed * 1.7);
@@ -2013,6 +2063,14 @@ float4 PS_Body(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD
         blood = max(blood, max(smear, run * (kind == 2 ? 0 : 0.92)));
       }
     }
+  }
+  // around each crystal the skin is torn and pressed in
+  float torn = 0, chill = 0;
+  [branch] if (BodySet.w > 0.5) {
+    float rough = Grain(iceAt * 0.8);
+    [unroll] for (int j = 0; j < 20; j++) { float3 d = p - IceAt[j].xyz; float r = sqrt(dot(d, d)) / max(IceAt[j].w, 0.01); torn = max(torn, saturate((3.4 - r - rough * 1.1) * 0.75)); chill = max(chill, saturate(1.15 - r * 0.115)); }
+    if (torn * 0.6 > deep) { deep = torn * 0.6; stripes = rough; bone = 0; fresh = 0.75; }
+    blood = max(blood, saturate(torn * 1.6));
   }
   // the slope of the hollow, from its neighbours on the screen
   float hx = ddx(deep), hy = ddy(deep);
@@ -2047,11 +2105,49 @@ float4 PS_Body(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD
   c.rgb = lerp(c.rgb, BodySet.z > 0.5 ? c.rgb * 0.5 : sore, raw * 0.80);
   c.rgb = lerp(c.rgb, lerp(float3(0.055, 0.047, 0.043), float3(0.23, 0.035, 0.02), spot * 0.8) * lit * (0.75 + 0.6 * front), burnt);
   c.rgb += float3(1.0, 0.33, 0.05) * ember * 1.3;
-  // frost: pale, and it sparkles
-  float glint = pow(saturate(Fleck(p.xy * 3.1 + p.z) * 1.05), 14);
-  c.rgb = lerp(c.rgb, (float3(0.66, 0.80, 0.94) * (0.55 + 0.45 * front) + grey * 0.25) * lit * 1.05 + lit * (glint * 0.6 + pow(1 - front, 2) * 0.30), saturate(ice) * 0.86);
+  // Frost: the skin gets pale and cold, with fine rime near the crystals. The crystals themselves are PS_Crystal
+  [branch] if (ice > 0.01) {
+    float a = Grain(iceAt * 0.55), b = Fleck(iceAt * 3.1), rime = smoothstep(0.42, 0.95, chill * 0.75 + a * 0.45 + b * 0.22) * saturate(ice * 2), pale = saturate(ice * 1.4) * (0.35 + 0.65 * chill);
+    float now_ = dot(c.rgb, kLight), glint = smoothstep(0.72, 0.92, b) * (pow(saturate(dot(n, normalize(ReliefSun.xyz - v))), 12) * ReliefSun.w + pow(saturate(dot(n, normalize(toLamp - v))), 10) * lamp);
+    c.rgb = lerp(c.rgb, now_ * float3(0.84, 0.96, 1.08), pale * 0.50 * (1 - torn));
+    c.rgb = lerp(c.rgb, float3(0.74, 0.81, 0.86) * lit * (0.62 + 0.45 * front) + lit * glint, rime * 0.60 * (1 - torn));
+  }
   c.rgb = lerp(saturate(c.rgb), FogColor.rgb, FogColor.a * FogKept(FogRange.z > 0.5 ? length(p) : p.z, FogRange.x, FogRange.y));
   return c;
+}
+
+// a limb that was cut off
+float4 PS_Piece(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 round_ : TEXCOORD2, float4 more : TEXCOORD3) : COLOR {
+  float4 c = ReliefColor(light, uv, p, round_, true, true);
+  float3 n = normalize(round_), v = normalize(p);
+  float rough = Noises(uv * 9).x, flesh = smoothstep(0.10, 0.24, more.w + (rough - 0.5) * 0.18), bone = smoothstep(0.72, 0.80, more.w);
+  float3 meat = lerp(float3(0.52, 0.055, 0.045), float3(0.22, 0.012, 0.012), rough) * (0.7 + 0.6 * Noises(float2(more.w * 6, uv.x * 20)).x);
+  meat = lerp(meat, float3(0.78, 0.68, 0.50), bone) * light.rgb * 1.3 + light.rgb * pow(saturate(dot(n, normalize(ReliefSun.xyz - v))), 30) * ReliefSun.w * 0.5;
+  c.rgb = lerp(c.rgb, float3(0.26, 0.012, 0.010) * light.rgb, saturate(smoothstep(0.0, 0.10, more.w) + 0.5 * smoothstep(0.62, 0.72, rough)) * 0.8);
+  return float4(lerp(c.rgb, meat, flesh), 1);
+}
+
+// Ice that grows out of a frozen body. uv: across one side, from the root to the tip. more.w: its random number
+float4 PS_Crystal(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 round_ : TEXCOORD2, float4 more : TEXCOORD3) : COLOR {
+  float3 v = normalize(p), n = normalize(round_);
+  if (dot(n, v) > 0) n = -n;
+  float seed = more.w * 37, front = saturate(-dot(n, v)), rim = pow(1 - front, 3);
+  // what is seen in it lies deeper than its side
+  float2 in_ = uv * float2(0.7, 1.1) + seed, bend = refract(v, n, 0.76).xy;
+  float cloud = Grain(in_ + bend * 0.5), crack = smoothstep(0.92, 0.99, 1 - abs(Grain(in_ * float2(1.7, 0.8) + bend * 0.9 + 5) * 2 - 1));
+  // blood was drawn up into it from below
+  float blood = saturate((0.62 - uv.y + (cloud - 0.5) * 0.9) * 2.0) * step(0.18, frac(seed * 3.7));
+  float3 c = lerp(float3(0.62, 0.74, 0.82), float3(0.93, 0.97, 1.0), saturate(0.2 + 0.9 * cloud));
+  c = lerp(c, float3(0.42, 0.02, 0.03) * (0.6 + 0.8 * cloud), blood * 0.85);
+  c += crack * 0.22 * (1 - blood);
+  float sun = saturate(dot(n, ReliefSun.xyz)) * ReliefSun.w, through = saturate(dot(v, ReliefSun.xyz)) * ReliefSun.w;
+  c *= light.rgb * (0.60 + 0.30 * dot(n, ReliefUp.xyz) + 0.80 * sun + 0.40 * through);
+  float3 back = reflect(v, n);
+  float shine = pow(saturate(dot(back, ReliefSun.xyz)), 60) * 2.2 * ReliefSun.w;
+  c += light.rgb * float3(0.75, 0.84, 0.92) * rim * 0.55 * saturate(0.55 + 0.45 * dot(back, ReliefUp.xyz)) + light.rgb * shine;
+  // clear in the middle, white where one looks along it, at the tip and in cracks
+  float thick = saturate(0.34 + 0.55 * rim + 0.28 * cloud + 0.35 * blood + 0.25 * crack + shine);
+  return float4(saturate(c), thick);
 }
 
 #ifdef VERTEX
@@ -2192,7 +2288,7 @@ float4 PS_Leaf(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD
 sampler LightMap : register(s2);
 float4 PS_ReliefLit(float4 light : COLOR0, float2 lit : TEXCOORD0, float2 uv : TEXCOORD1, float3 p : TEXCOORD2) : COLOR {
   float4 all = float4(saturate(tex2D(LightMap, lit).rgb + light.rgb), 1);
-  float4 c = ReliefColor(all, uv, p, 0, true);
+  float4 c = ReliefColor(all, uv, p, 0, true, false);
   c.rgb = lerp(saturate(c.rgb), FogColor.rgb, FogColor.a * FogKept(FogRange.z > 0.5 ? length(p) : p.z, FogRange.x, FogRange.y));
   return float4(c.rgb, 1);
 }

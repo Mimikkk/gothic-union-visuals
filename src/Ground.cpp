@@ -180,7 +180,7 @@ void Ground_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3D
       device->SetTexture(0, picture);
       device->SetTexture(1, heights);
       Post_WallPicture(picture, false, 1);
-      const float set[4] = { (p.kind == 0 ? 13.0f : p.kind == 1 ? 10.0f : 6.0f) * strength, 0, 0, 0 };
+      const float set[4] = { (p.kind == 0 ? 6.5f : p.kind == 1 ? 5.0f : 3.0f) * strength, 0, 0, 0 };
       device->SetVertexShaderConstantF(76, set, 1);
       device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, p.lowest, p.count, p.from, p.triangles);
     }
