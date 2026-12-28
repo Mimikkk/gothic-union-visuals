@@ -270,6 +270,49 @@ bool Scene_WaterNear(float x, float z) {
   for (int i = cx - 2; i <= cx + 2; i++) for (int k = cz - 2; k <= cz + 2; k++) if (g_waters.count(Key(i, k))) return true;
   return false;
 }
+// The land has the height of the sea in many places far from it. Only the water itself says where a shore is
+bool Scene_WetMap(const float at[3], float sea, float lake, unsigned char* out, float corner[2]) {
+  static unsigned world = 0;
+  static float last[4] = { 1e9f, 0, 0, 0 };
+  const unsigned now = Scene_World();
+  if (now == world && fabsf(at[0] - last[0]) < 1000 && fabsf(at[2] - last[1]) < 1000 && sea == last[2] && lake == last[3]) return false;
+  world = now; last[0] = at[0]; last[1] = at[2]; last[2] = sea; last[3] = lake;
+  for (int c = 0; c < 2; c++) corner[c] = (floorf(at[c * 2] / kWetStep) - kWetSize / 2) * kWetStep;
+  // steps to the nearest water
+  static float far_[2][kWetSize * kWetSize];
+  std::fill(&far_[0][0], &far_[0][0] + 2 * kWetSize * kWetSize, 1e6f);
+  for (auto& cell : g_waters) for (zCPolygon* p : cell.second) {
+    if (fabsf(p->polyPlane.normal[1]) < 0.95f) continue;
+    const float y = p->vertex[0]->position[1];
+    const bool is[2] = { fabsf(y - sea) < 100, fabsf(y - lake) < 15 };
+    if (!is[0] && !is[1]) continue;
+    float lo[2] = { 1e9f, 1e9f }, hi[2] = { -1e9f, -1e9f };
+    for (int k = 0; k < p->polyNumVert; k++) for (int c = 0; c < 2; c++) { const float v = (p->vertex[k]->position[c * 2] - corner[c]) / kWetStep; lo[c] = std::min(lo[c], v); hi[c] = std::max(hi[c], v); }
+    if (hi[0] < 0 || hi[1] < 0 || lo[0] > kWetSize || lo[1] > kWetSize) continue;
+    const int x0 = std::max((int)floorf(lo[0]), 0), x1 = std::min((int)floorf(hi[0]), kWetSize - 1), z0 = std::max((int)floorf(lo[1]), 0), z1 = std::min((int)floorf(hi[1]), kWetSize - 1);
+    for (int z = z0; z <= z1; z++) for (int x = x0; x <= x1; x++) {
+      const float px = corner[0] + (x + 0.5f) * kWetStep, pz = corner[1] + (z + 0.5f) * kWetStep;
+      bool left = false, right = false;
+      for (int k = 0; k < p->polyNumVert; k++) {
+        const zVEC3& a = p->vertex[k]->position, & b = p->vertex[(k + 1) % p->polyNumVert]->position;
+        const float s = (b[0] - a[0]) * (pz - a[2]) - (b[2] - a[2]) * (px - a[0]);
+        (s < 0 ? left : right) = true;
+      }
+      if (left && right) continue;
+      for (int c = 0; c < 2; c++) if (is[c]) far_[c][z * kWetSize + x] = 0;
+    }
+  }
+  for (int c = 0; c < 2; c++) {
+    float* f = far_[c];
+    auto from = [&](int x, int z, int dx, int dz, float way) { const int i = x + dx, k = z + dz; if (i >= 0 && k >= 0 && i < kWetSize && k < kWetSize) f[z * kWetSize + x] = std::min(f[z * kWetSize + x], f[k * kWetSize + i] + way); };
+    for (int z = 0; z < kWetSize; z++) for (int x = 0; x < kWetSize; x++) { from(x, z, -1, 0, 1); from(x, z, 0, -1, 1); from(x, z, -1, -1, 1.41f); from(x, z, 1, -1, 1.41f); }
+    for (int z = kWetSize - 1; z >= 0; z--) for (int x = kWetSize - 1; x >= 0; x--) { from(x, z, 1, 0, 1); from(x, z, 0, 1, 1); from(x, z, 1, 1, 1.41f); from(x, z, -1, 1, 1.41f); }
+    // the sea runs up a few metres of sand, a lake only wets its rim
+    const float near_ = c ? 1.5f : 4.0f, gone = c ? 3.0f : 7.0f;
+    for (int i = 0; i < kWetSize * kWetSize; i++) out[i * 2 + c] = (unsigned char)(255 * std::clamp((gone - f[i]) / (gone - near_), 0.0f, 1.0f));
+  }
+  return true;
+}
 bool Scene_IsFall(void* polygon) {
   auto* p = (zCPolygon*)polygon;
   if (!p->material || !p->material->texture || fabsf(p->polyPlane.normal[1]) > 0.93f) return false;

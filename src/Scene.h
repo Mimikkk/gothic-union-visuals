@@ -55,6 +55,10 @@ namespace ENGINE {
   int Scene_Shape(void* polygon);
   // is there water within some 60 m
   bool Scene_WaterNear(float x, float z);
+  // Where even water of these two heights lies around a place, in steps of kWetStep cm: 255 = there or close by, 0 = far from it. False: as before
+  const int kWetSize = 128;
+  const float kWetStep = 100;
+  bool Scene_WetMap(const float at[3], float sea, float lake, unsigned char* out, float corner[2]);
   // is this water that falls
   bool Scene_IsFall(void* polygon);
   bool Scene_IsSplash(void* polygon);
