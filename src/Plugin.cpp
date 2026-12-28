@@ -19,12 +19,12 @@
 #include "Visuals.h"
 #include "Scene.h"
 
-#define ZV_VERSION "0.10.1"
+#define ZV_VERSION "0.11.0"
 
 namespace ENGINE {
 
 Settings g_set;
-static Settings g_wanted;
+Settings g_wanted;
 
 void Log(const char* format, ...) {
   static std::string path = [] {
@@ -58,10 +58,10 @@ static void ReadSettings() {
   // for tests: ZVISUALS_SET=Relief=0;Glow=50 without touching the settings of the player
   char over[256] = ";";
   GetEnvironmentVariableA("ZVISUALS_SET", over + 1, sizeof(over) - 1);
-  auto percent = [&](const char* key) {
+  auto percent = [&](const char* key, int usual = 100) {
     const std::string name = std::string(";") + key + "=";
     if (const char* found = strstr(over, name.c_str())) return atoi(found + name.size()) / 100.0f;
-    return std::clamp(zoptions->ReadInt(section, key, 100), 0, 200) / 100.0f;
+    return std::clamp(zoptions->ReadInt(section, key, usual), 0, 200) / 100.0f;
   };
   g_wanted.on = zoptions->ReadInt(section, "Enabled", 1) != 0;
   g_wanted.night = percent("NightLight");
@@ -84,6 +84,11 @@ static void ReadSettings() {
   g_wanted.talk = percent("SoftTalks");
   g_wanted.wind = percent("Wind");
   g_wanted.clouds = percent("Clouds");
+#if defined(__G1)
+  g_wanted.valley = percent("ValleySky") > 0;
+#else
+  g_wanted.valley = false;
+#endif
   g_wanted.relief = percent("Relief");
   g_wanted.gloss = percent("Gloss");
   g_wanted.sunShadows = percent("SunShadows");
@@ -94,10 +99,11 @@ static void ReadSettings() {
   g_wanted.fireflies = percent("Fireflies");
   g_wanted.haze = percent("HeatHaze");
   g_wanted.fireShadows = percent("FireShadows");
-  g_wanted.daylight = percent("Exposure");
+  g_wanted.daylight = percent("Exposure", 0);
   g_wanted.beams = percent("SunBeams");
   g_wanted.steady = percent("SmoothOverTime");
   g_wanted.detail = percent("SurfaceDetail");
+  g_wanted.view = percent("ViewDistance");
   g_wanted.litter = percent("GroundCover");
   g_wanted.rocks = percent("RockShape");
   g_wanted.grass = percent("Grass");
@@ -108,7 +114,7 @@ static void ReadSettings() {
 static void Use(bool on) {
   g_set = g_wanted;
   g_set.on = on;
-  if (!on) { g_set.night = 0; g_set.shader = false; g_set.wind = 0; }
+  if (!on) { g_set.night = 0; g_set.shader = false; g_set.wind = 0; g_set.view = 0; }
 }
 
 // ================================================================ for tests: ZVISUALS_TEST=<hour> sets the time and changes between off and on
@@ -171,6 +177,7 @@ static std::vector<float> CamViews() {
   for (char* p = strtok(v, ","); p; p = strtok(nullptr, ",")) all.push_back((float)atof(p));
   return all;
 }
+static Place g_place{};
 static bool StillCamera(zMAT4& m) {
   static const std::vector<float> views = CamViews();
   static zVEC3 last(0, 0, 0), stand(0, 0, 0);
@@ -198,7 +205,9 @@ static bool StillCamera(zMAT4& m) {
   }
   const size_t k = (size_t)std::max(place, 0) % (views.size() / 2) * 2;
   const float a = views[k] * 0.01745329f, down = views[k + 1] * 0.01745329f, s = sinf(a), c = cosf(a), cd = cosf(down), sd = sinf(down);
-  const float right[3] = { c, 0, -s }, ahead[3] = { s * cd, -sd, c * cd }, up[3] = { s * sd, cd, c * sd }, eye[3] = { stand[0] + s * (70 + way), stand[1] + 95 + std::min(way, 300.0f), stand[2] + c * (70 + way) };
+  // ZVISUALS_UP: so many cm above the player, for what is far away
+  static const float lifted = [] { char v[16] = {}; return GetEnvironmentVariableA("ZVISUALS_UP", v, sizeof(v)) > 0 ? (float)atof(v) : 0.0f; }();
+  const float right[3] = { c, 0, -s }, ahead[3] = { s * cd, -sd, c * cd }, up[3] = { s * sd, cd, c * sd }, eye[3] = { stand[0] + s * (70 + way), stand[1] + 95 + lifted + std::min(way, 300.0f), stand[2] + c * (70 + way) };
   for (int i = 0; i < 3; i++) { m[i][0] = right[i]; m[i][1] = up[i]; m[i][2] = ahead[i]; m[i][3] = eye[i]; }
   return true;
 }
@@ -241,6 +250,10 @@ void __fastcall Render_h(void* self, void* edx) {
   const bool down = (GetAsyncKeyState(VK_F8) & 0x8000) && GetActiveWindow();
   if (down && !held) { on = !on; if (screen) screen->PrintTimedCX(600, zSTRING(on ? "zVisuals: on" : "zVisuals: off"), 1500, nullptr); }
   held = down;
+  // the panel changes it as well
+  static bool enabled = g_wanted.on;
+  if (g_wanted.on != enabled) on = enabled = g_wanted.on;
+  Panel_Frame();
   if (TestHour() >= 0 && ogame && ogame->GetWorldTimer()) {
     int& frames = g_testFrame;
     // monsters do not wait until the pictures are done
@@ -273,6 +286,10 @@ void __fastcall Render_h(void* self, void* edx) {
     if (never) on = false;
   }
   Use(on);
+  static bool roomMade = false;
+  const bool out = Memory_Out();
+  if (out) { Use(false); if (!roomMade) Post_Free(); }
+  roomMade = out;
   // ZVISUALS_TIMES: how long each picture takes. The mean hides a picture that stands still
   static const bool times = GetEnvironmentVariableA("ZVISUALS_TIMES", nullptr, 0) > 0;
   if (times && ogame) {
@@ -303,7 +320,6 @@ void __fastcall Render_h(void* self, void* edx) {
 static zCCamera* g_camera = nullptr;
 static bool g_early = false;
 static float g_wetNow = 0;
-static Place g_place{};
 static Lamps g_lamps{};
 static bool g_personShadows = false;
 static View Eye() {
@@ -335,6 +351,51 @@ static int NestTest() {
   }();
   return nest;
 }
+// for tests: ZVISUALS_WALK=<degrees>: two seconds after the load the hero goes 16 m that way (0 = ahead), with a line in the log and a small
+// picture every 0.4 seconds
+static void WalkTest(const Place& place) {
+  static const int way = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_WALK", v, sizeof(v)) > 0 ? atoi(v) : -1; }();
+  oCNpc* const p = oCNpc::player;
+  if (way < 0 || !p) return;
+  static const ULONGLONG start = GetTickCount64();
+  static ULONGLONG last = start, told = 0;
+  static zVEC3 ahead;
+  static bool known = false;
+  static int n = 0;
+  const ULONGLONG now = GetTickCount64();
+  if (!known) { known = true; const zVEC3 a = p->GetAtVectorWorld(); const float r = way * 0.01745329f, c = cosf(r), s = sinf(r); ahead = zVEC3(a[0] * c + a[2] * s, 0, a[2] * c - a[0] * s); p->SetHeadingAtWorld(ahead); }
+  const float passed = std::min((now - last) / 1000.0f, 0.1f);
+  last = now;
+  if (now - start > 2000 && now - start < 6000) p->SetPositionWorld(p->GetPositionWorld() + ahead * (400 * passed));
+  if (now - told < 400 || now - start > 9000) return;
+  told = now;
+  const zVEC3 at = p->GetPositionWorld();
+  const zSTRING* sector = p->GetSectorNameVobIsIn();
+  auto& info = oCInformationManager::GetInformationManager();
+  Log("WALK %02d %.1f s at %.0f %.0f %.0f sector '%s' outdoors %.2f, talk %d %p, blur %.0f, fog %.0f to %.0f color %.2f %.2f %.2f, mist %.2f, sun %.2f", n, (now - start) / 1000.0f, at[0], at[1], at[2], sector && sector->ToChar() ? sector->ToChar() : "", place.rain[3], !info.HasFinished(), info.Npc,
+      place.weather[2], place.sea[1], place.sea[2], place.above[0], place.above[1], place.above[2], place.weather[0], place.clouds[3]);
+  char path[64];
+  sprintf(path, "zVisuals-walk-%02d.bmp", n++);
+  Post_Save(path);
+}
+// The engine can draw the whole map when it is allowed to, and its fog goes along. The game gets both numbers from its files before this plugin
+// is there, and writes them back when it is left, so they are changed here, in each picture, and only in memory
+static void SeeFar() {
+#if defined(__G1)
+  oCWorld* world = ogame ? ogame->GetGameWorld() : nullptr;
+  zCSkyControler_Outdoor* sky = world ? zDYNAMIC_CAST<zCSkyControler_Outdoor>(world->GetActiveSkyControler()) : nullptr;
+  // what the game wanted, and what stands there because of us
+  struct Number { const void* of = nullptr; float own = 1, ours = -1; };
+  static Number ground, things;
+  auto set = [](Number& n, const void* of, float& now, float times) {
+    if (n.of != of || now != n.ours) { n.of = of; n.own = now; }
+    now = n.ours = n.own * times;
+  };
+  if (!sky) return;
+  set(ground, sky, sky->userFarZScalability, 1 + 9 * g_set.view);
+  set(things, world, world->vobFarClipZScalability, 1 + 5 * g_set.view);
+#endif
+}
 void __fastcall WorldRender_h(void*, void*, zCCamera&);
 static auto Hook_WorldRender = Union::CreateHook((void*)At(0x005F3EC0, 0x00621700), &WorldRender_h, Union::HookType::Hook_Detours);
 void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
@@ -352,6 +413,7 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
     g_early = early;
     return;
   }
+  SeeFar();
   zMAT4 before{};
   zCVob* const eyes = Film() >= 0 && ogame && world == ogame->GetGameWorld() ? camera.connectedVob : nullptr;
   if (eyes) {
@@ -424,10 +486,14 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   }
   if (TestHour() >= 0 && ogame && world == ogame->GetGameWorld()) SunNow(camera, 1, 1);
   if (ours) { g_camera = &camera; const View eye = Eye(); Post_Late(eye, seenSun, seenPlace); }
-  if (eyes) { eyes->trafoObjToWorld = before; g_camera = nullptr; return; }
+  static const bool above = GetEnvironmentVariableA("ZVISUALS_UP", nullptr, 0) > 0;
+  if (above && ours && g_testFrame % 150 == 100) Log("TEST from above: far clip %.0f, fog %.0f to %.0f", camera.farClipZ, seenPlace.sea[1], seenPlace.sea[2]);
+  if (world == ogame->GetGameWorld()) WalkTest(seenPlace);
   // ZVISUALS_SERIES: a picture every sixth of a second, for what changes with time
-  static const bool series = GetEnvironmentVariableA("ZVISUALS_SERIES", nullptr, 0) > 0;
-  if (series && g_testFrame % 300 >= 180 && g_testFrame % 10 == 0 && ogame && world == ogame->GetGameWorld()) { char path[64]; sprintf(path, "zVisuals-%02d-s%02d.bmp", g_testFrame / 300, g_testFrame % 300 / 10 - 18); Post_Save(path); }
+  static const int series = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_SERIES", v, sizeof(v)) > 0 ? std::max(atoi(v), 1) : 0; }();
+  if (series == 2 && g_testFrame >= 480 && g_testFrame < 580 && ogame && world == ogame->GetGameWorld()) { char path[64]; sprintf(path, "zVisuals-f%02d.bmp", g_testFrame - 480); Post_Save(path); }
+  if (series == 1 && g_testFrame % 300 >= 180 && g_testFrame % 10 == 0 && ogame && world == ogame->GetGameWorld()) { char path[64]; sprintf(path, "zVisuals-%02d-s%02d.bmp", g_testFrame / 300, g_testFrame % 300 / 10 - 18); Post_Save(path); }
+  if (eyes) { eyes->trafoObjToWorld = before; g_camera = nullptr; return; }
   // two moments of the same view show what moves in the wind
   if (g_testFrame % 300 == 286 && ogame && world == ogame->GetGameWorld()) { char path[64]; sprintf(path, "zVisuals-%02d-wind.bmp", g_testFrame / 300); Post_Save(path); }
   // the last picture of each part of a test
@@ -442,10 +508,11 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
 // zCRnd_D3D::RenderAlphaSortList: water, smoke, glass. It is called seven times in a picture: for the sky, for the world, for
 // rain. The one that counts comes from the sky after the world has been drawn (under a roof
 // 0x005E02D9, outdoors 0x005E0489). At the end of the picture (0x00621847) it is
-// called once more, for worlds without a sky. Gothic I calls it only there
+// called once more, for worlds without a sky. Gothic I: from the sky 0x005BB429 and 0x005BB56B, from the world 0x005F3FAC and 0x005F3FBA.
+// Whichever comes first has the water, those after it find an empty list
 static bool ByTheWorld(unsigned from) {
 #if defined(__G1)
-  return from == 0x005F3FBA;
+  return from == 0x005BB429 || from == 0x005BB56B || from == 0x005F3FAC || from == 0x005F3FBA;
 #else
   return from == 0x005E02D9 || from == 0x005E0489 || from == 0x00621847;
 #endif
@@ -481,7 +548,7 @@ static void DrawWater(zCRnd_D3D* renderer, void* edx, const View& eye, const Sun
   if (Post_HasRock() && Falls_Any() && drawn == 0) {
     int gone = 0;
     for (int i = 0; i < MAXBUCKETS; i++) for (zCRndAlphaSortObject** o = &bucket[i]; *o;) {
-      if (*(void***)*o == kWorldPoly && ((WorldPoly*)*o)->poly && Scene_IsFall(((WorldPoly*)*o)->poly)) { *o = (*o)->nextSortObject; gone++; }
+      if (*(void***)*o == kWorldPoly && ((WorldPoly*)*o)->poly && (Scene_IsFall(((WorldPoly*)*o)->poly) || Scene_IsSplash(((WorldPoly*)*o)->poly))) { *o = (*o)->nextSortObject; gone++; }
       else o = &(*o)->nextSortObject;
     }
     waiting -= gone;
@@ -510,12 +577,12 @@ static void DrawWater(zCRnd_D3D* renderer, void* edx, const View& eye, const Sun
   }
   // a pond as high as the sea has no surf
   Post_Shore(fabsf(lake - place.sea[3]) < 100 && nearest < nearestSea ? -1e6f : place.sea[3], lake);
-  if (!water) return;
+  if (!water) { if (Scene_WaterNear(place.world[0][3], place.world[2][3])) Post_LookAround(eye, place); return; }
   for (int wanted = 1; wanted <= 2; wanted++) {
     int count = 0;
     for (auto* o : bucket) for (; o; o = o->nextSortObject) count += kind(o) == wanted;
     if (!count) continue;
-    if (drawn != 0 || !Post_WaterBegin(eye)) return;
+    if (drawn != 0 || !Post_WaterBegin(eye, place)) return;
 
     zCRndAlphaSortObject* rest[MAXBUCKETS];
     for (int i = 0; i < MAXBUCKETS; i++) {
@@ -555,6 +622,7 @@ void __fastcall SeeThrough_h(void* renderer, void* edx) {
     const Place place = PlaceNow(*g_camera);
     Post_Early(eye, sun, lamps, place);
     DrawWater((zCRnd_D3D*)renderer, edx, eye, sun, place);
+    Post_Mist(eye, place);
   }
   Hook_SeeThrough(renderer, edx);
 }
@@ -601,8 +669,19 @@ void __fastcall SkyDome_h(zCSkyLayer* layer, void* edx, zCSkyState* state) {
 void __fastcall SkyRain_h(zCSkyLayer*, void*, zCOLOR);
 static auto Hook_SkyRain = Union::CreateHook((void*)At(0x005BF230, 0x005E5D00), &SkyRain_h, Union::HookType::Hook_Detours);
 void __fastcall SkyRain_h(zCSkyLayer* layer, void* edx, zCOLOR color) {
+  if (Post_HasStorm() && Sky() && !IsDark(Sky())) return;
   if (!IsCloud(nullptr)) Hook_SkyRain(layer, edx, color);
 }
+
+#if defined(__G1)
+// for tests: ZVISUALS_BARRIER = the barrier can be seen all the time, not only now and then
+int __fastcall Barrier_h(void*, void*, void*, int, int);
+static auto Hook_Barrier = Union::CreateHook((void*)0x006307C0, &Barrier_h, Union::HookType::Hook_Detours);
+int __fastcall Barrier_h(void* barrier, void* edx, void* context, int fade, int always) {
+  static const bool test = GetEnvironmentVariableA("ZVISUALS_BARRIER", nullptr, 0) > 0;
+  return Hook_Barrier(barrier, edx, context, fade, test ? 1 : always);
+}
+#endif
 
 // ================================================================ wind
 // The engine can bend trees and bushes in the wind, but hardly anything in the world asks for it. Plants get it only while they are drawn,
@@ -660,6 +739,11 @@ static auto Hook_VobRender = Union::CreateHook((void*)At(0x005D6090, 0x006015D0)
 void __fastcall Pack_h(void*, void*, void*);
 static auto Hook_Pack = Union::CreateHook((void*)At(0x005B2D60, 0x005D9700), &Pack_h, Union::HookType::Hook_Detours);
 void __fastcall Pack_h(void* manager, void* polygons, void* shader) {
+  // our waterfall has foam of its own: the torn splashes of the game would stand in front of it
+  if (g_camera && Post_HasRock()) {
+    auto& list = *(zCArray<zCPolygon*>*)polygons;
+    if (list.GetNum() > 0 && list[0] && Scene_IsSplash(list[0]) && Falls_Any()) return;
+  }
   const bool relief = g_camera && !g_early && g_set.relief > 0;
   bool bark = false;
   if (relief) {
@@ -682,11 +766,18 @@ void __fastcall Pack_h(void* manager, void* polygons, void* shader) {
   if (relief) { Post_Relief(0, 0, 0); Post_Picture(nullptr, false, false); }
 }
 
+// How far a thing is from the camera, in cm. What the engine says about it is only true for some: for the player it is the number of whatever
+// was drawn before, and the shadow of the player came and went with it
+static float FromCamera(zCVob* vob) {
+  float d = 0;
+  for (int i = 0; i < 3; i++) { const float x = vob->trafoObjToWorld[i][3] - g_place.world[i][3]; d += x * x; }
+  return sqrtf(d);
+}
 // the round spot below people and things: not together with real shadows
 void __fastcall GroundShadow_h(zCVob*, zTRenderContext&);
 static auto Hook_GroundShadow = Union::CreateHook((void*)At(0x005D5880, 0x00600CD0), &GroundShadow_h, Union::HookType::Hook_Detours);
 void __fastcall GroundShadow_h(zCVob* vob, zTRenderContext& context) {
-  if (!(g_camera && g_personShadows && context.distVobToCam < 2600)) Hook_GroundShadow(vob, context);
+  if (!(g_camera && g_personShadows && FromCamera(vob) < 2600)) Hook_GroundShadow(vob, context);
 }
 
 // leaves in the world itself, by the name of their picture: how far they move, 0 = not at all
@@ -738,7 +829,7 @@ static int DrawVob(zCVob* vob, zTRenderContext& context) {
   else Post_Detail(depth > 0 ? 3 : -1, false);
   if (depth > 0) Post_Relief(depth * folds * g_set.relief, g_set.gloss, g_wetNow * 0.6f);
   // people within the reach of the detailed shadows
-  const bool person = depth > 0 && depth < 1 && g_personShadows && context.distVobToCam < 2600;
+  const bool person = depth > 0 && depth < 1 && g_personShadows && FromCamera(vob) < 2600;
   if (person) Post_Person(true, &g_place);
   const bool plant = depth >= 1 && g_set.wind > 0 && Post_OwnWind() && vob->type == zVOB_TYPE_NORMAL && IsPlant(vob->visual);
   if (plant) {
@@ -769,10 +860,11 @@ int __fastcall VobRender_h(zCVob* vob, zTRenderContext& context) {
 #endif
 }
 
+
 } // namespace ENGINE
 
 BOOL WINAPI DllMain(HMODULE, DWORD reason, LPVOID) {
   if (reason == DLL_PROCESS_ATTACH && GetGameVersion() != ENGINE_VERSION) return FALSE;
-  if (reason == DLL_PROCESS_ATTACH) ENGINE::Post_Start();
+  if (reason == DLL_PROCESS_ATTACH) { ENGINE::Memory_Start(); ENGINE::Post_Start(); }
   return TRUE;
 }

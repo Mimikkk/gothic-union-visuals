@@ -20,8 +20,14 @@ namespace ENGINE {
     // the last two need a depth map
     float edges = 1, corners = 1, sky = 1, rays = 1, air = 1, lamps = 1, bounce = 1;
     float water = 1, wet = 1, mist = 1, talk = 1, wind = 1, clouds = 1, relief = 1, gloss = 1, sunShadows = 1, grass = 1, inside = 1, glowAir = 1, sparks = 1, dust = 1, fireflies = 1, haze = 1, fireShadows = 1, daylight = 1, beams = 1, steady = 1, detail = 1, litter = 1, rocks = 1;
+    // Gothic I: the sky of the game with its barrier, instead of our clouds
+    bool valley = true;
+    // Gothic I: how far the world is drawn. 0 = as the game does, 1 = the whole map
+    float view = 1;
   };
   extern Settings g_set;
+  // what the player wants. g_set is the same, or nothing while everything is off
+  extern Settings g_wanted;
   // Light.cpp: 0 = day or under a roof, 1 = the middle of the night outdoors, times the strength
   float NightNow();
   struct Sun { float x, y, rays, shape; float color[3], air; float way[3]; float night; };
@@ -63,6 +69,18 @@ namespace ENGINE {
 
   void Log(const char* format, ...);
 
+  // Memory.cpp: room for the graphics driver
+  void Memory_Start();
+  // nothing new should grow
+  bool Memory_Tight();
+  // for each picture: our effects have to make room
+  bool Memory_Out();
+  // Panel.cpp: F7, all settings with sliders
+  void Panel_Frame();
+  bool Panel_Open();
+  // everything that we have in video memory goes
+  void Post_Free();
+
   // Post.cpp: change the picture that has been drawn so far
   struct View { float nearest, farthest, halfWidth, halfHeight; };
   // compiles the shaders in another thread
@@ -71,6 +89,7 @@ namespace ENGINE {
   void Post_Early(const View& view, const Sun& sun, const Lamps& lamps, const Place& place);
   // the shader draws clouds: the game can leave its own away
   bool Post_HasClouds();
+  bool Post_HasStorm();
   // while the drops of the rain are drawn
   void Post_Rain(bool on);
   // walls, ground and things get a relief while this is on. depth = how deep, in cm. 0 = off
@@ -106,7 +125,9 @@ namespace ENGINE {
   // around a small world with a camera of its own that is drawn inside of the picture
   void Post_Aside(bool begin);
   // while water is drawn: it leaves its distance in the depth map. False = there is no depth map, draw as usual
-  bool Post_WaterBegin(const View& view);
+  bool Post_WaterBegin(const View& eye, const Place& place);
+  void Post_LookAround(const View& eye, const Place& place);
+  void Post_Mist(const View& eye, const Place& place);
   void Post_WaterEnd(const View& view, const Sun& sun, const Place& place);
   // when the whole world has been drawn
   void Post_Late(const View& view, const Sun& sun, const Place& place);

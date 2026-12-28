@@ -46,6 +46,8 @@ sampler Air : register(s10);
 float4 ShadowNear[3] : register(c41);
 float4 ShadowFar[3] : register(c44);
 float4 ShadowSet : register(c47);
+// from the detailed map to the one of the people
+float4 PeopleShift : register(c87);
 sampler NearMap : register(s6);
 sampler FarMap : register(s7);
 sampler PeopleMap : register(s8);
@@ -122,9 +124,14 @@ float4 PS_Blur(float2 t : TEXCOORD0) : COLOR {
   return c;
 }
 
+// Some renderers turn the depth around: near is 1 and far is 0 (ReversedDepthBuffer of GLegacyAltRenderer). x: 1 = the depth map is like that,
+// y: 1 = our own corners have to be turned around as well
+float4 Turned : register(c86);
+float4 Seat(float4 o) { o.z = Turned.y > 0.5 ? o.w - o.z : o.z; return o; }
 // distance in cm. The sky has none: it is drawn without depth
 float Far(float d) { return View.x * View.y / max(View.y - d * (View.y - View.x), 0.0001); }
-float Raw(float2 t) { return tex2Dlod(Depth, float4(t, 0, 0)).r; }
+// always 0 = near, 1 = far
+float Raw(float2 t) { return abs(Turned.x - tex2Dlod(Depth, float4(t, 0, 0)).r); }
 // exactly 1: mountains in the distance come very close to it
 bool Sky(float d) { return d >= 0.9999998; }
 float3 Place(float2 t, float z) { return float3((t.x * 2 - 1) * View.z, (1 - t.y * 2) * View.w, 1) * z; }
@@ -162,8 +169,9 @@ float2 Rings(float2 w) {
 
 // follows a ray over the screen until it goes behind something. rgb: what it meets, a: how sure that is. A ray that leaves the picture
 // brings the color of the place where it left, with a = 0, or -1 if that is the sky
-float4 Mirror(float3 p, float3 way, float start) {
-  float step = start, z = 0, low = start * start / 10;
+// low: what is less than this above the start is not taken
+float4 Mirror(float3 p, float3 way, float start, float low) {
+  float step = start, z = 0;
   float3 at = p + way * start;
   float found = 0;
   float2 t = 0, last = 0.5;
@@ -483,6 +491,13 @@ float4 CloudIn(float3 way, float turn) {
   float3 c = shade + bright * (light * lerp(0.95, 0.35, Clouds.y) + rim);
   // lightning inside of them
   c += float3(0.75, 0.82, 1.0) * Rain.x * (0.25 + 0.9 * light) * smoothstep(0.35, 0.75, Noise(base * 1.7 + slant * 0.8 + floor(Clouds.z * 40)));
+  // the storm of the valley is gloomy: dark folds and pale edges, where a closed cover would be one grey
+  [branch] if (Shore.w > 0) {
+    float2 q = base + slant * 1.15;
+    q += (Noises(q * 1.9 + 3.1) - 0.5) * 0.30;
+    float fold = Noises(q * 1.3 + 5.7).x * 0.42 + Noises(q * 3.1 + 1.9).x * 0.30 + (1 - abs(Noises(q * 6.7 + 8.3).x * 2 - 1)) * 0.18 + Noises(q * 14.9).x * 0.10;
+    c *= lerp(0.36, 1.45, smoothstep(0.26, 0.76, fold)) * float3(0.90, 0.98, 1.10);
+  }
   // far away the air between here and there takes over, and at last there is only the sky
   c = lerp(Haze(way) * 1.04, c, smoothstep(0.02, 0.26, way.y) * 0.9 + 0.1);
   float a2 = all * smoothstep(0.012, 0.10, way.y) * Clouds.x;
@@ -557,6 +572,8 @@ float4 GrassLight[2] : register(c124);
 #else
 float4 GrassLight[2] : register(c84);
 #endif
+// Gothic I has no light at all in some shades. Its rocks are pale enough for that, grass and stones would be black. w: how much they get at least
+float3 InShade(float light) { return lerp(max(GrassLight[0].rgb, GrassLight[1].rgb * GrassLight[0].w), GrassLight[1].rgb, light); }
 void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 c : TEXCOORD1) {
   float3 eye = float3(World[0].w, World[1].w, World[2].w);
   // see GrassCorner in Grass.cpp. The corners go around the card: bottom left, top left, top right, bottom right
@@ -590,14 +607,14 @@ void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0
   float3 p = FromWorld(w - eye);
   float A = View.y / (View.y - View.x);
   // one that has sunk is not drawn
-  o = small <= 0 || FromWorld(root.xyz - eye).z < 5 ? float4(0, 0, -2, 1) : float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z);
+  o = small <= 0 || FromWorld(root.xyz - eye).z < 5 ? float4(0, 0, -2, 1) : Seat(float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z));
   // two rows of four pictures
   float row = kind > 3.5 ? 1 : 0;
   t = float4((kind - row * 4 + lerp(0.012, 0.988, k.x * 0.5 + 0.5)) / 4, (row + 1 - k.y * 0.985) * 0.5, k.y, p.z);
   // the tone of the ground, not its darkness: a picture of grass is dark because it shows the shade between the blades
   float3 ground = max(tone.rgb, 0.02);
   float l = dot(ground, kLight);
-  c.rgb = pow(ground / l, 0.55) * lerp(0.95, 1.45, saturate(l * 2)) * lerp(GrassLight[0].rgb, GrassLight[1].rgb, tone.a) * lerp(0.86, 1.14, frac(k.z * 7.7))
+  c.rgb = pow(ground / l, 0.55) * lerp(0.95, 1.45, saturate(l * 2)) * InShade(tone.a) * lerp(0.86, 1.14, frac(k.z * 7.7))
     * lerp(float3(1.09, 0.98, 0.80), float3(0.88, 1.0, 0.94), 0.5 + 0.5 * sin(root.x / 310 + 1.3 * sin(root.z / 270)) * sin(root.z / 350));
   // the colony is a poor country with a yellow light: short, dull grass
   c.rgb = lerp(c.rgb, dot(c.rgb, kLight) * float3(0.98, 1.0, 0.92), 0.48 * GrassSet.z) * (1 - 0.28 * GrassSet.z);
@@ -626,12 +643,12 @@ void VS_Litter(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLOR
   float3 p = FromWorld(w - eye);
   float A = View.y / (View.y - View.x);
   // (never leave out single corners: the triangle would reach over half of the screen)
-  o = float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z);
+  o = Seat(float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z));
   n = turned.rgb * 2 - 1;
   // for a stone x is the height above the ground
   t = float4(what.b > 0.5 ? what.r * 2 - 1 : turned.a * 2 - 1, what.g * 2 - 1, what.b, away);
   // the sky lights what looks up, and the ground takes light away below
-  c = float4(tone.rgb * lerp(GrassLight[0].rgb, GrassLight[1].rgb, tone.a) * (0.62 + 0.42 * n.y) * 1.25, what.a);
+  c = float4(tone.rgb * InShade(tone.a) * (0.62 + 0.42 * n.y) * 1.25, what.a);
 }
 // Leaves on their way down. They fill a box around the camera that moves along without being seen, as the dust does. y: how much forest there is
 void VS_Falling(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLOR2, float4 tone : COLOR0, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 c : TEXCOORD1, out float3 w : TEXCOORD2, out float3 n : TEXCOORD3) {
@@ -652,7 +669,7 @@ void VS_Falling(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLO
   float3 p = FromWorld(w - eye);
   float A = View.y / (View.y - View.x), away = length(p);
   bool gone = turned.r > GrassSet.y || middle.z < 170 || length(middle) > 1150;
-  o = gone ? float4(0, 0, -2, 1) : float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z);
+  o = gone ? float4(0, 0, -2, 1) : Seat(float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z));
   n = normalize(cross(y, x));
   t = float4(k, 1, away);
   c = float4(lerp(dot(tone.rgb, kLight), tone.rgb, 0.65) * GrassLight[1].rgb * (0.75 + 0.35 * abs(n.y)) * 0.95, own);
@@ -699,7 +716,7 @@ float InSpace(float3 w) { return Noise3(w.xz, w.y); }
 // The place on the screen, and a distance that is some cm smaller than the true one: for what lies on an old surface
 float4 Closer(float3 p, float cm) {
   float A = View.y / (View.y - View.x);
-  return float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A * p.z / max(p.z - cm, View.x * 0.5), p.z);
+  return Seat(float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A * p.z / max(p.z - cm, View.x * 0.5), p.z));
 }
 // how wide steps are at a distance: the mesh gets coarser, and so does the picture
 float Softness(float away) { return clamp(away * 0.0085, 6.5, 60); }
@@ -717,25 +734,72 @@ float From(float3 mark, float3 a, float3 p1, float3 p2, float3 p3) {
 // the light of the sky: much from above, some from the side, little from below
 float FromSky(float y) { return y > 0 ? lerp(0.60, 0.92, y) : lerp(0.60, 0.29, -y); }
 
-// Waterfalls. The game has a picture for them that nobody sees in the haze. Streaks that run down, white where the water starts and where it lands
-void VS_Fall(float3 at : POSITION, float3 where_ : TEXCOORD0, out float4 o : POSITION, out float4 t : TEXCOORD0, out float3 p : TEXCOORD1) {
-  p = FromWorld(at - float3(World[0].w, World[1].w, World[2].w));
-  o = Closer(p, 12 + p.z * 0.002);
-  // x: across, y: height, z: how far below the edge, w: how far above the foot
-  t = float4(where_.z, at.y, where_.xy);
+float Lace(float2 w, float time);
+// Waterfalls. The picture of the game for them is flat. Here the water starts clear and smooth, gets faster on its way down and tears into white
+// threads. It bulges, and its sides are ragged
+// how far the water has come: grows slowly where it is fast, so that the pattern gets longer
+float Run(float below) { return 26 * pow(max(below, 0) + 60, 0.55) - 450 * Above.w; }
+void VS_Fall(float3 at : POSITION, float3 where_ : TEXCOORD0, float3 side : TEXCOORD1, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 p : TEXCOORD1) {
+  float run = Run(where_.x), loose = saturate(where_.x / 160) * saturate(side.x / 70) * saturate(where_.y / 40 + 0.3);
+  float swell = Noises(float2(where_.z / 90, run / 260)).x * 30 + Noises(float2(where_.z / 34 + 7, run / 120)).x * 14 - 10;
+  at.xz += side.yz * swell * loose;
+  p = float4(FromWorld(at - float3(World[0].w, World[1].w, World[2].w)), side.x);
+  o = Closer(p.xyz, 12 + p.z * 0.002);
+  // x: across, y: how thick the water is here, z: how far below the edge, w: how far above the foot
+  t = float4(where_.z, swell * loose, where_.xy);
 }
-float4 PS_Fall(float4 t : TEXCOORD0, float3 p : TEXCOORD1) : COLOR {
-  float time = Above.w, away = length(p), pixel = away * RockSet.x;
-  // it gets faster on its way down, and tears into threads
-  float down = t.y + 620 * time, torn = saturate(t.z / 500);
-  float wide = Noises(float2(t.x / 42, down / 640)).x, thin = Noises(float2(t.x / 13 + wide * 2, down / 260)).x, drops = Noises(float2(t.x / 5.5, down / 90)).x;
-  float streak = wide * 0.45 + lerp(thin, 0.5, saturate(pixel / 14 - 0.3)) * 0.35 + lerp(drops, 0.5, saturate(pixel / 5 - 0.3)) * 0.20;
-  float foam = saturate(exp(-t.w / 130) * 1.1 + exp(-t.z / 45) * 0.5);
+float4 PS_Fall(float4 t : TEXCOORD0, float4 p : TEXCOORD1) : COLOR {
+  float away = length(p.xyz), pixel = away * RockSet.x, run = Run(t.z), torn = saturate((t.z - 25) / 260);
+  float bend = (Noises(float2(t.x / 120, run / 700)).x - 0.5) * 34;
+  float wide = Noises(float2((t.x + bend) / 44, run / 420)).x, mid = Noises(float2((t.x + bend) / 17 + 3.7, run * 1.12 / 300)).x;
+  float thin = lerp(Noises(float2((t.x + bend) / 6.5 + 9.1, run * 1.25 / 190)).x, 0.5, saturate(pixel / 7 - 0.3)), drops = lerp(Noises(float2(t.x / 3.1, run * 1.4 / 60)).x, 0.5, saturate(pixel / 3 - 0.3));
+  float streak = wide * 0.34 + mid * 0.30 + thin * 0.22 + drops * 0.14;
+  float foot = exp(-max(t.w, 0) / 75), edge = exp(-p.w / 38);
+  float white = smoothstep(0.36, 0.70, streak + t.y * 0.004) * lerp(0.08, 0.66, torn) + foot * (0.45 + 0.5 * mid) + edge * torn * 0.25;
+  float3 sun = SunColor.rgb * 0.10 * saturate(Clouds.w), day = lerp(dot(Above.rgb, kLight), Above.rgb, 0.25);
   float light = dot(GrassLight[1].rgb, kLight) + 0.05;
-  float3 c = lerp(float3(0.25, 0.33, 0.37), float3(0.74, 0.80, 0.82), saturate((streak - 0.34) * 1.7 + foam * 0.7)) * light * 0.80 * lerp(1, Above.rgb / max(dot(Above.rgb, kLight), 0.02), 0.12);
-  float a = saturate(0.90 + (streak - 0.40) * 0.9 * torn + foam * 0.4);
+  float3 tint = lerp(1, day / max(dot(day, kLight), 0.02), 0.5);
+  float3 clear_ = float3(0.15, 0.205, 0.205) * light * tint, foam = (float3(0.74, 0.77, 0.765) * light + sun) * tint;
+  float3 c = lerp(clear_, foam, saturate(white));
+  // ragged sides, and gaps between the threads further down
+  float a = smoothstep(0.0, 1.0, (p.w + 6 - 46 * (mid * 0.6 + thin * 0.4) * (0.25 + torn)) / 16);
+  a *= saturate(0.99 - torn * 0.14 * smoothstep(0.50, 0.30, streak) + white * 0.3);
+  clip(a - 0.04);
   c = lerp(saturate(c), Above.rgb, FogKept(away, Sea.y, Sea.z));
   return float4(c, a);
+}
+// Where it lands. side.x 1: foam that drifts over the pool, 0: spray that rises
+void VS_Mist(float3 at : POSITION, float3 where_ : TEXCOORD0, float3 side : TEXCOORD1, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 p : TEXCOORD1, out float4 w : TEXCOORD2) {
+  float3 eye = float3(World[0].w, World[1].w, World[2].w);
+  if (side.x > 0.5) {
+    p.xyz = FromWorld(at - eye);
+    t = float4(where_.x, 0, 0, where_.z);
+    w = float4(at.xz - side.yz * Above.w * 55, 1, 0);
+  } else {
+    float age = frac(Above.w * 0.38 + side.y), r = (70 + 75 * age) * where_.z;
+    float turn = side.y * 40 + age * 0.7, s, c;
+    sincos(turn, s, c);
+    float high = (6 + 80 * age) * where_.z + where_.y * r;
+    p.xyz = FromWorld(at - eye + float3(0, (6 + 80 * age) * where_.z, 0));
+    p.xy += where_.xy * r;
+    t = float4(where_.x, where_.y, sin(age * 3.14159) * 0.42, high / (28 * where_.z));
+    w = float4(float2(where_.x * c - where_.y * s, where_.x * s + where_.y * c) * 1.7 + side.y * 90, 0, 0);
+  }
+  p.w = 0;
+  o = Closer(p.xyz, 5 + p.z * 0.004);
+}
+float4 PS_Mist(float4 t : TEXCOORD0, float4 p : TEXCOORD1, float4 w : TEXCOORD2) : COLOR {
+  float light = dot(GrassLight[1].rgb, kLight) + 0.05, away = length(p.xyz), a;
+  float3 day = lerp(dot(Above.rgb, kLight), Above.rgb, 0.25);
+  [branch] if (w.z > 0.5) {
+    float lace = Lace(w.xy, Above.w), far_ = t.x;
+    a = smoothstep(lerp(0.12, 0.62, far_), lerp(0.42, 0.90, far_), lace) * saturate(1 - far_) * 0.85;
+  } else {
+    float r = dot(t.xy, t.xy), cloud = Noises(w.xy).x * 0.6 + Noises(w.xy * 2.3 + 5).x * 0.4;
+    a = saturate(1 - r) * saturate(1 - r) * smoothstep(0.15, 0.75, cloud) * t.z * saturate(t.w);
+  }
+  float3 c = float3(0.76, 0.79, 0.785) * light * lerp(1, day / max(dot(day, kLight), 0.02), 0.5);
+  return float4(saturate(c), a * (1 - FogKept(away, Sea.y, Sea.z)));
 }
 
 // how high in cm, 1 = a roof, pixels of the height map
@@ -886,7 +950,7 @@ float Lit(float3 w, float3 n, float2 pixel) {
       float s, c;
       sincos(turn + i * 2.3999632, s, c);
       float2 q = t + float2(c, s) * sqrt((i + 0.5) / 20) * soft;
-      near += step(m.z - 0.00016, tex2Dlod(NearMap, float4(q, 0, 0)).r) * step(m.z - 0.00022, tex2Dlod(PeopleMap, float4(q, 0, 0)).r);
+      near += step(m.z - 0.00016, tex2Dlod(NearMap, float4(q, 0, 0)).r) * step(m.z + PeopleShift.z - 0.00022, tex2Dlod(PeopleMap, float4(q + PeopleShift.xy * float2(0.5, -0.5), 0, 0)).r);
     }
     near /= 20;
   }
@@ -924,13 +988,20 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
   float d0 = Raw(t);
   bool sky = Sky(d0);
   // without the clouds of the game the sky is even already
-  [branch] if (sky && Clouds.x <= 0) {
+  float3 game = c;
+  // Shore.w: the sky of the valley, where our clouds come only with rain
+  [branch] if (sky && (Clouds.x <= 0 || Shore.w > 0)) {
     float3 even = SoftSky(t, c), star = max(c - even, 0);
-    c = lerp(c, even, saturate(0.85 * More.z));
+    float soft = saturate(0.85 * More.z);
+    c = lerp(c, even, soft);
+    // the barrier of Gothic I: smoothing must not take its light away
+    c += max(star - 0.012, 0) * soft * Shore.z * (1 - Night());
     // smoothing takes the stars away. At night they come back, brighter than before
     c += star * 2.2 * saturate(More.z) * (Night());
   }
+  float3 valley = c;
   [branch] if (sky && Clouds.x > 0) {
+    c = game;
     float night = Night();
     [branch] if (night > 0) {
       float3 way = normalize(ToWorld(Place(t, 1)));
@@ -949,8 +1020,11 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
     float4 cloud = (tex2Dlod(Soft, float4(t + e, 0, 0)) + tex2Dlod(Soft, float4(t - e, 0, 0)) + tex2Dlod(Soft, float4(t + float2(e.x, -e.y), 0, 0)) + tex2Dlod(Soft, float4(t + float2(-e.x, e.y), 0, 0))) / 4;
     // Gothic I: the lightning of the barrier is brighter than its sky, and in front of the clouds
     float3 bolt = Shore.z > 0 ? max(c - Above.rgb * 1.20 - 0.03, 0) * Shore.z : 0;
+    // the sky of the valley is even behind the barrier, so all that is brighter is the barrier
+    if (Shore.w > 0) bolt = max(game - Above.rgb * 1.02 - 0.01, 0) * 1.15;
     c = c * (1 - cloud.a) + cloud.rgb;
     c = 1 - (1 - saturate(c)) * (1 - saturate(bolt * (0.5 + 0.9 * cloud.a)));
+    if (Shore.w > 0) c = lerp(valley, c, saturate(Clouds.x));
   }
   [branch] if (!sky) {
     // shade, but not on what shines by itself
@@ -1034,7 +1108,7 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
       float3 way = reflect(normalize(p), n);
       float grazing = pow(1 - saturate(dot(-normalize(p), n)), 3);
       [branch] if (wet > 0.05) {
-        float4 seen = Mirror(p + n * 2, way, 4 + 8 * Even(t / Pixel.xy));
+        float4 seen = Mirror(p + n * 2, way, 4 + 8 * Even(t / Pixel.xy), 3.2);
         // what is not in the picture is the grey sky
         float3 grey = lerp(Haze(ToWorld(way)), dot(Above.rgb, kLight), 0.6 * Clouds.y) * 0.75, shine = lerp(grey, seen.rgb, saturate(seen.a));
         c = lerp(c, shine, wet * lerp(0.05, 0.40, pool) * lerp(0.35, 1, grazing));
@@ -1080,9 +1154,9 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
   // sky and land meet in the same haze, a little paler than the fog of the game
   [branch] if (Clouds.x > 0) {
     float3 way = normalize(ToWorld(Place(t, 1))), haze = Haze(way);
-    if (sky) c = lerp(haze, c, smoothstep(0.0, 0.12, way.y));
+    if (sky) c = lerp(c, lerp(haze, c, smoothstep(0.0, 0.12, way.y)), Shore.w > 0 ? saturate(Clouds.x) : 1);
     // the game has put its own color there, as strong as the fog is
-    else c = max(c + (haze - Above.rgb) * FogKept(Far(d0) * length(Place(t, 1)), Sea.y, Sea.z), 0);
+    else if (Shore.w <= 0) c = max(c + (haze - Above.rgb) * FogKept(Far(d0) * length(Place(t, 1)), Sea.y, Sea.z), 0);
   }
   // mist lies low, thicker with distance, and moves slowly
   [branch] if (Weather.x > 0) {
@@ -1110,6 +1184,68 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
 
 // distances before water is drawn
 float4 PS_Ground(float2 t : TEXCOORD0) : COLOR { float d = Raw(t); return Sky(d) ? 1000000 : Far(d); }
+
+// What stands around the camera, remembered from the pictures before. Across: all directions, down: from 30 degrees below the horizon to the
+// zenith. a: how far away it is, the sky 60000. Less than 0: never seen, and filled with what lies beside it. xyz: from where
+float4 Center : register(c72);
+float4 OldCenter : register(c73);
+sampler Around : register(s3);
+float2 Round(float3 d) { return float2(atan2(d.x, d.z) / 6.2831853 + 0.5, (d.y + 0.5) / 1.5); }
+float4 PS_Around(float2 t : TEXCOORD0) : COLOR {
+  float y = t.y * 1.5 - 0.5, turn = (t.x - 0.5) * 6.2831853, flat_ = sqrt(max(1 - y * y, 0)), s, c;
+  sincos(turn, s, c);
+  float3 d = float3(s * flat_, y, c * flat_), eye = float3(World[0].w, World[1].w, World[2].w), moved = Center.xyz - OldCenter.xyz;
+  float4 old = OldCenter.w > 0 ? tex2Dlod(Around, float4(t, 0, 0)) : 0;
+  [branch] if (OldCenter.w > 0 && dot(moved, moved) > 0.01) {
+    for (int i = 0; i < 3; i++) old = tex2Dlod(Around, float4(Round(normalize(moved + d * max(abs(old.a), 50))), 0, 0));
+    if (abs(old.a) < 50000 && old.a != 0) old.a = sign(old.a) * max(length(d * abs(old.a) - moved * 0), 50);
+  }
+  // is it on the screen now?
+  float far_ = old.a > 0 ? old.a : 3000, last = 0;
+  float2 at = 0;
+  bool seen = true;
+  for (int k = 0; k < 4; k++) {
+    float3 v = FromWorld(Center.xyz + d * far_ - eye);
+    at = OnScreen(v);
+    if (v.z < 5 || any(at < 0.004) || any(at > 0.996)) seen = false;
+    else {
+      float r = Raw(at);
+      last = far_;
+      far_ = Sky(r) ? 60000 : min(length(ToWorld(Place(at, Far(r))) + eye - Center.xyz), 60000);
+    }
+  }
+  if (seen) {
+    float3 now = tex2Dlod(Picture, float4(at, 0, 0)).rgb;
+    return float4(old.a == 0 ? now : lerp(old.rgb, now, 0.35), far_);
+  }
+  // from its neighbours, first those at the same height
+  [branch] if (old.a == 0) {
+    static const float2 ways[8] = { { 1, 0 }, { -1, 0 }, { 5, 0 }, { -5, 0 }, { 16, 0 }, { -16, 0 }, { 0, 3 }, { 0, -3 } };
+    for (int j = 0; j < 8; j++) {
+      float4 n = tex2Dlod(Around, float4(t.x + ways[j].x / 1024, saturate(t.y + ways[j].y / 384), 0, 0));
+      if (old.a == 0 && n.a != 0 && OldCenter.w > 0) old = float4(n.rgb, -abs(n.a));
+    }
+  }
+  return old;
+}
+// what a ray that starts at p meets there. a: 0 = nothing is known, 1 = a thing, 2 = the sky
+float4 FromAround(float3 p, float3 way) {
+  float3 from = ToWorld(p) + float3(World[0].w, World[1].w, World[2].w) - Center.xyz, w = ToWorld(way);
+  float b = dot(from, w), l = dot(from, from), s = 1500;
+  for (int i = 0; i < 4; i++) {
+    float far_ = abs(tex2Dlod(Around, float4(Round(normalize(from + w * s)), 0, 0)).a);
+    s = lerp(s, max(-b + sqrt(max(b * b - l + far_ * far_, 0)), 40), 0.75);
+  }
+  float2 t = Round(normalize(from + w * s));
+  float4 sum = tex2Dlod(Around, float4(t, 0, 0)) * 2;
+  float sky = 0;
+  for (int k = 0; k < 4; k++) {
+    float4 c = tex2Dlod(Around, float4(t + float2(k < 2 ? -1 : 1, k % 2 ? -1.6 : 1.6) * 0.0022, 0, 0));
+    sum.rgb += c.rgb;
+    sky += abs(c.a) > 45000 ? 0.25 : 0;
+  }
+  return float4(sum.rgb / 6, sum.a == 0 || Center.w < 0.5 ? 0 : 1 + sky);
+}
 
 // Water. It is where something flat is in front of what was there before
 // The sea: sharp crests and wide valleys. Each layer is bent by noise, turned and made smaller, so that nothing repeats. In cm
@@ -1237,31 +1373,14 @@ float4 PS_Water(float2 t : TEXCOORD0) : COLOR {
   // the mirror: soft, and strong only at a flat angle
   float3 way = reflect(eye, bent), world = ToWorld(way);
   if (world.y < 0.05) { world.y = 0.05; way = normalize(FromWorld(normalize(world))); }
-  float4 seen = Mirror(p, way, 25);
-  bool open = seen.a < 0;
+  float4 seen = Mirror(p, way, 25, lerp(5, 62, sea));
+  // what the screen does not show comes from what has been seen before
   float hit = saturate(seen.a);
+  float4 round_ = FromAround(p, way);
   float3 sky = Above.rgb * lerp(1.05, 0.82, saturate(world.y * 1.6));
-  float2 out_ = OnScreen(way);
-  if (way.z > 0.02 && Behind(saturate(out_)) > 900000) {
-    float2 rim = smoothstep(0, 0.2, out_) * smoothstep(0, 0.2, 1 - out_);
-    float3 soft = 0;
-    for (int i = 0; i < 5; i++) {
-      float s, k;
-      sincos(i * 1.2566, s, k);
-      float2 there = out_ + float2(k, s) * float2(0.010, 0.020);
-      soft += Behind(there) > 900000 ? tex2Dlod(Before, float4(there, 0, 0)).rgb : Above.rgb;
-    }
-    sky = lerp(sky, soft / 5, rim.x * rim.y * 0.8);
-  }
-  // in a cave there is rock where the sky should be
-  float2 there = clamp(out_, 0.01, 0.99);
-  float rock = Behind(there);
-  if (open && way.z > 0.02 && rock < min(View.y * 0.45, Sea.z * 0.6) && Far(Raw(there)) > rock - 2 && ToWorld(Place(there, rock) - p).y > 150) {
-    sky = lerp(sky, tex2Dlod(Before, float4(there, 0, 0)).rgb, 0.85);
-    open = false;
-    seen.rgb = sky;
-  }
-  float3 mirror = open ? sky : lerp(lerp(sky, seen.rgb, 0.8), seen.rgb, hit);
+  float free = round_.a > 0 ? saturate(round_.a - 1) : 1;
+  bool open = hit < 0.5 && free > 0.5;
+  float3 mirror = lerp(round_.a > 0 ? round_.rgb : sky, seen.rgb, hit);
   // the sky of the game is a very strong blue
   mirror = lerp(dot(mirror, kLight), mirror, 0.62);
   float strong = 0.02 + lerp(0.72, 0.60, sea) * pow(1 - saturate(dot(-eye, bent)), lerp(3.6, 4.2, sea));
@@ -1513,7 +1632,7 @@ float4 PS_ReliefFast(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TE
 // ================================================================ plants of the game
 // the place of the root, w: height, 0 = leaves that are a part of the world, and nobody knows of which tree
 float4 PlantAt : register(c150);
-// strength of the wind, how far leaves move, 1 = a tree
+// strength of the wind, how far leaves move, 1 = a tree, 1 = leaves and 0 = wood
 float4 PlantHow : register(c151);
 // from the plant to the camera, and to the screen
 float4 PlantView[3] : register(c152);
@@ -1522,11 +1641,17 @@ float4 PlantDark : register(c159);
 // direction and kind (1 = a direction, 0 = a place, -1 = none), color and range, how it fades
 float4 PlantLight[12] : register(c160);
 float3 Blown(float3 w) {
-  float t = Above.w, g = Gust(w.xz) * PlantHow.x, more = 1 + saturate((length(w - float3(World[0].w, World[1].w, World[2].w)) - 2200) / 3500) * 0.8;
+  // a tree moves as one: the gust and the rhythm are those of its root. Leaves of the world itself have no root that is known, there both change
+  // so slowly from place to place that a crown has nearly the same
+  bool tree = PlantHow.z > 0.5, rooted = PlantAt.w > 0;
+  float2 stands = tree ? (rooted ? PlantAt.xz : w.xz * 0.3) : w.xz;
+  float t = Above.w, g = Gust(stands) * PlantHow.x, more = 1 + saturate((length(w - float3(World[0].w, World[1].w, World[2].w)) - 2200) / 3500) * 0.8;
   float3 way = float3(kWind.x, 0, kWind.y), across = float3(-kWind.y, 0, kWind.x);
   // Branches: what is close together moves together. The rhythm is the same everywhere and only its beginning differs a little from place to
   // place: with a rhythm of its own for each leaf, neighbours would drift apart, and the crown would breathe
-  float part = InSpace(w / 950), other = InSpace(w.zyx / 800 + 19), front = dot(w.xz, kWind) * 0.0021;
+  float part = InSpace(w / 950), other = InSpace(w.zyx / 800 + 19), front = dot(stands, kWind) * 0.0021;
+  // when one side of a crown goes left while the other goes right, it breathes
+  if (tree) { part = 0.5 + (part - 0.5) * 0.16; other = 0.5 + (other - 0.5) * 0.25; }
   float slow = sin(t * 1.35 - front + part * 3.2) * 0.75 + sin(t * 2.17 - front * 1.6 + part * 4) * 0.25, quick = sin(t * 2.73 - front * 1.3 + other * 3.6);
   // leaves tremble
   float3 leaf = float3(sin(t * 9.1 + dot(w, float3(0.021, 0.017, 0.019))), 0.4 * sin(t * 10.7 + dot(w, float3(0.015, 0.024, 0.020))), sin(t * 9.9 + dot(w, float3(0.018, 0.020, 0.016))));
@@ -1535,13 +1660,14 @@ float3 Blown(float3 w) {
     float out_ = 1, high = 0;
     if (PlantAt.w > 0) {
       high = max(w.y - PlantAt.y, 0);
-      // near the trunk nothing moves by itself
-      out_ = saturate(length(w.xz - PlantAt.xz) / 220) * saturate(high / 250);
+      // Wood only sways as a whole, all around by the same way at the same height. With the way of the leaves, one side of a trunk went further than
+      // the other, and it got thicker and thinner. Leaves near the trunk, or on one picture with it, stay with it as well
+      out_ = PlantHow.w > 0.5 ? saturate((length(w.xz - PlantAt.xz) - 90) / 260) * saturate(high / 250) : 0;
       // the trunk: leans with the gust, and swings back
-      float bend = high / 1000, lean = 7 * g + 5 * g * sin(t * 1.55 + PlantAt.x * 0.01);
+      float bend = high / 1000, lean = 4 * g + 2.5 * g * sin(t * 1.1 + PlantAt.x * 0.01);
       move += way * lean * bend * bend * 1.6;
     }
-    move += (way * (0.55 + slow) * 9 + across * quick * 3.5 + float3(0, slow * 2.2, 0)) * g * out_ * more * PlantHow.y;
+    move += (way * (0.55 + slow) * 9 + across * quick * 2.5 + float3(0, slow * 0.5, 0)) * g * out_ * more * PlantHow.y;
     move += leaf * 0.9 * (0.3 + 0.7 * g) * saturate(out_ * 2) * PlantHow.y;
   }
   else {
@@ -1721,7 +1847,7 @@ void VS_Spark(float2 k : POSITION, float4 seed : TEXCOORD0, float3 root : TEXCOO
 }
 float4 PS_Spark(float4 t : TEXCOORD0, float4 color : TEXCOORD1, float4 at : TEXCOORD2) : COLOR {
   float2 s = OnScreen(at.xyz);
-  float d = tex2Dlod(Depth, float4(s, 0, 0)).r, z = Sky(d) ? 1e6 : Far(d);
+  float d = Raw(s), z = Sky(d) ? 1e6 : Far(d);
   float r = length(t.xy);
   clip(1 - r);
   [branch] if (SparkKind.x > 1.5 && SparkKind.x < 2.5) {
@@ -1875,9 +2001,13 @@ float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
     float mean = clamp(meter.x, 0.02, 0.9), dark = Night();
     // fog lies over everything like milk. The darkest parts of the picture are allowed to be dark
     float black = min(max(meter.y - 0.075, 0) * 0.75, 0.050) * lerp(1, 0.35, dark) * saturate(Inside.w) * Rain.w;
+    if (Shore.z > 0 && (Clouds.x <= 0 || Shore.w > 0)) black *= 0.25;
     c = max(c - black * saturate(1 - dot(c, kLight) * 1.6), 0);
     float want = lerp(0.155, lerp(lerp(0.32, 0.23, Dusk()), 0.14, dark), Rain.w), most = lerp(1.75, lerp(2.05, 1.35, dark), Rain.w);
     float exposure = lerp(1, clamp(pow(want * (1 - mean) / (mean * (1 - want)), 0.75), 0.62, most), saturate(Inside.w));
+    // the sky of Gothic I stays as gloomy as the game has it, and its barrier keeps its lines
+    // what lies in the shade under it is not darker than in the game
+    if (Shore.z > 0 && (Clouds.x <= 0 || Shore.w > 0)) exposure = Sky(Raw(t)) ? min(exposure, 1) : max(exposure, lerp(1.7, 1, dark));
     float was = max(c.r, max(c.g, c.b)), is = was * exposure / (1 + was * (exposure - 1));
     c *= is / max(was, 0.0001);
     soft.rgb *= exposure / (1 + dot(soft.rgb, kLight) * (exposure - 1));
@@ -1937,6 +2067,7 @@ float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
 
   // glow around light, brighter without burning out
   float3 glow = soft.rgb * soft.a * 0.38 * More.x;
+  if (Shore.z > 0 && (Clouds.x <= 0 || Shore.w > 0) && Sky(Raw(t))) glow *= 0.35;
   c = 1 - (1 - saturate(c)) * (1 - saturate(glow));
 
   // a talk: what is behind gets soft
@@ -1950,7 +2081,7 @@ float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
         sincos(turn + i * 2.3999632, s, k);
         float2 q = t + float2(k, s) * Pixel.xy * sqrt((i + 0.5) / 20) * 9 * much;
         // the people in front do not run into the background
-        float dq = tex2Dlod(Depth, float4(q, 0, 0)).r, w = Sky(dq) || Far(dq) > Weather.z * 1.7 ? 1 : 0;
+        float dq = Raw(q), w = Sky(dq) || Far(dq) > Weather.z * 1.7 ? 1 : 0;
         sum += tex2Dlod(Picture, float4(q, 0, 0)).rgb * w;
         all += w;
       }

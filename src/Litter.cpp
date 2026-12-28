@@ -150,7 +150,7 @@ bool Litter_Near(IDirect3DDevice9* device, const Place& place) {
   for (int x = cx - 1; x <= cx + 1; x++) for (int z = cz - 1; z <= cz + 1; z++) {
     Heap& h = g_heaps[(unsigned)(x + 32768) << 16 | (unsigned)(z + 32768) & 0xFFFF];
     // one new square in each picture
-    if (!h.ready && !made) { Strew(device, h, x, z); made = h.triangles > 0; }
+    if (!h.ready && !made && !Memory_Tight()) { Strew(device, h, x, z); made = h.triangles > 0; }
     any |= h.triangles > 0;
     forest += h.forest * (x == cx && z == cz ? 0.4f : 0.075f);
   }
@@ -173,6 +173,7 @@ void Litter_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3D
   device->SetPixelShaderConstantF(48, set, 1);
   float light[2][4] = {};
   Scene_Light(light[0], light[1]);
+  light[0][3] = At(24, 0) / 100.0f;
   device->SetVertexShaderConstantF(124, light[0], 2);
   for (auto& h : g_heaps) {
     if (!h.second.triangles) continue;

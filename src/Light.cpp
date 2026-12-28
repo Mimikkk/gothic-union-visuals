@@ -481,7 +481,9 @@ Place PlaceNow(zCCamera& camera) {
 
   // a wet ground needs a minute of rain, and four minutes to dry
   static const bool dry = GetEnvironmentVariableA("ZVISUALS_DRY", nullptr, 0) > 0;
-  const float rain = dry ? 0 : std::clamp(sky->rainFX.outdoorRainFXWeight, 0.0f, 1.0f);
+  // for tests: ZVISUALS_RAIN = how hard it rains, in percent
+  static const int testRain = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_RAIN", v, sizeof(v)) > 0 ? atoi(v) : -1; }();
+  const float rain = testRain >= 0 ? testRain / 100.0f : dry ? 0 : std::clamp(sky->rainFX.outdoorRainFXWeight, 0.0f, 1.0f);
   const float soaked = wet.To(rain > 0.1f ? 1.0f : 0.0f, rain > 0.1f ? 60.0f : 240.0f, passed);
   r.weather[1] = g_set.wet * soaked * open;
 
@@ -515,6 +517,7 @@ Place PlaceNow(zCCamera& camera) {
   r.sea[0] = g_set.water;
   r.sea[3] = Scene_Sea();
   r.clouds[0] = Post_HasClouds() && !IsDark(sky) ? std::min(g_set.clouds, 1.0f) : 0;
+  if (Post_HasStorm() && !IsDark(sky)) { const float s = std::min(rain / 0.5f, 1.0f); r.clouds[0] = s * s * (3 - 2 * s) * std::min(g_set.clouds, 1.0f); }
   r.clouds[1] = rain;
   // the wind blows harder when it rains
   static double blown = 0;
@@ -533,7 +536,8 @@ Place PlaceNow(zCCamera& camera) {
   }
   flash = std::max(0.0f, flash - passed * 3.5f);
   r.rain[0] = r.clouds[0] * flash * flash;
-  r.rain[1] = r.clouds[0] * open * std::min(g_sunLight * 1.2f, 1.0f) * (1 - 0.8f * rain);
+  // the clouds of the game throw shadows as well
+  r.rain[1] = (g_set.valley && g_set.shader ? std::min(g_set.clouds, 1.0f) : r.clouds[0]) * open * std::min(g_sunLight * 1.2f, 1.0f) * (1 - 0.8f * rain);
   r.rain[2] = open * rain;
   r.rain[3] = open;
   // for tests: ZVISUALS_WET = wet ground, ZVISUALS_TALK = somebody talks three meters away

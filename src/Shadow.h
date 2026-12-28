@@ -9,6 +9,8 @@ namespace ENGINE {
     // world -> map: x and y from -1 to 1, z = depth
     float near_[3][4], far_[3][4];
     IDirect3DTexture9* nearMap, * farMap, * people;
+    // people are drawn before the near map moves on: how far their map is from it
+    float people_[4];
   };
   // draws what has changed. Inside of a session. false = no shadows
   bool Shadow_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const Place& place, const float sun[3], ShadowMaps& out);
@@ -35,7 +37,7 @@ namespace ENGINE {
   void Rock_Drop();
   // water that falls, instead of that of the game
   bool Falls_Any();
-  void Falls_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, IDirect3DTexture9* noise, const View& eye, const Place& place, int height);
+  void Falls_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, IDirect3DTexture9* noise, const View& eye, const Place& place, int height, bool mist);
   // the feet of the rocks in a square, nullptr = none are known. When they are, grass and stones have to be made again
   const std::vector<RockFoot>* Rock_Feet(unsigned key);
   void Grass_Again(unsigned key);
