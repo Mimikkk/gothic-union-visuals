@@ -1,0 +1,603 @@
+// F7: all settings with sliders, while the game can be seen behind them. What is moved changes the picture at once.
+//
+// It is drawn like the window of Questie: one texture with the letters, one call, with the device of the engine. So it works with every
+// renderer, and nothing of our shaders touches it.
+
+#include <Windows.h>
+#include <Union/Hook.h>
+#include <ZenGin/zGothicAPI.h>
+#include "Engine.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <unordered_map>
+#include <vector>
+#include "Visuals.h"
+
+namespace ENGINE {
+
+// ================================================================ what can be set
+struct Entry {
+  // nullptr: a title
+  const char* key;
+  float Settings::* value;
+  bool Settings::* flag;
+  const wchar_t* name[2], * hint[2];
+  // the clock of the game: neither value nor flag
+  bool clock = false;
+};
+#define T(en, pl) { nullptr, nullptr, nullptr, { L##en, L##pl }, { L"", L"" } }
+#define P(key, member, en, pl, hen, hpl) { key, &Settings::member, nullptr, { L##en, L##pl }, { L##hen, L##hpl } }
+#define F(key, member, en, pl, hen, hpl) { key, nullptr, &Settings::member, { L##en, L##pl }, { L##hen, L##hpl } }
+static const Entry kEntries[] = {
+  T("General", "Ogólne"),
+  F("Enabled", on, "zVisuals", "zVisuals", "Everything on or off. F8 does the same until the game ends", "Włącza i wyłącza wszystko. F8 robi to samo, ale tylko do końca gry"),
+  F("Shader", shader, "Shader effects", "Efekty shadera", "Off: only the light of the night is left", "Wyłączone: zostaje tylko światło nocy"),
+  T("Time of day", "Pora dnia"),
+  { "Hour", nullptr, nullptr, { L"Hour in the game", L"Godzina w grze" }, { L"Moves the clock of this game. Right button: back to the hour it was", L"Przestawia zegar tej gry. Prawy przycisk: poprzednia godzina" }, true },
+  T("Picture", "Obraz"),
+  P("Exposure", daylight, "Exposure", "Ekspozycja", "The eye gets used to dark and bright places", "Oko przyzwyczaja się do ciemnych i jasnych miejsc"),
+  P("Colors", colors, "Colors", "Kolory", "Stronger pale colors, warm lights, cool shadows", "Mocniejsze blade kolory, ciepłe światła, chłodne cienie"),
+  P("Shadows", shadows, "Brighter shadows", "Rozjaśnienie cieni", "Lifts dark areas as a whole", "Rozjaśnia ciemne miejsca, zachowując ich kontrast"),
+  P("Clarity", clarity, "Clarity", "Wyrazistość", "Things stand out from what is around them", "Rzeczy mocniej odcinają się od otoczenia"),
+  P("Sharpness", sharpness, "Sharpness", "Ostrość", "Sharper details", "Ostrzejsze szczegóły"),
+  P("Glow", glow, "Glow", "Poświata", "A soft shine around lights", "Miękka poświata wokół świateł"),
+  P("SmoothEdges", edges, "Smooth edges", "Wygładzanie krawędzi", "Mixes the steps of edges", "Wygładza schodki na krawędziach"),
+  P("SmoothOverTime", steady, "Smooth over time", "Wygładzanie w czasie", "Fine lines stop flickering (TAA)", "Cienkie linie przestają migotać (TAA)"),
+  P("SoftTalks", talk, "Soft background in talks", "Rozmycie tła w rozmowach", "The background gets soft during a talk", "Tło rozmywa się podczas rozmowy"),
+  T("Light and shadow", "Światło i cień"),
+  P("SunShadows", sunShadows, "Sun shadows", "Cienie słońca", "Real shadows of trees, houses and people", "Prawdziwe cienie drzew, domów i ludzi"),
+  P("AmbientOcclusion", corners, "Ambient occlusion", "Cienie w zakamarkach", "Soft shade in corners and where things stand", "Miękki cień w kątach i tam, gdzie coś stoi"),
+  P("ReflectedLight", bounce, "Reflected light", "Światło odbite", "Surfaces throw their color on their surroundings", "Powierzchnie rzucają swój kolor na otoczenie"),
+  P("LampLight", lamps, "Lamp light", "Światło lamp", "Lamps, torches and fires light everything around", "Lampy, pochodnie i ogniska oświetlają otoczenie"),
+  P("FireShadows", fireShadows, "Fire shadows", "Cienie od ognia", "The nearest fires throw dancing shadows", "Najbliższe ogniska rzucają tańczące cienie"),
+  P("InsideLight", inside, "Light in caves and houses", "Światło w jaskiniach i domach", "Caves and houses are a little brighter", "Jaskinie i domy są trochę jaśniejsze"),
+  P("NightLight", night, "Night light", "Światło nocy", "Cool moonlight outdoors", "Chłodne światło księżyca na dworze"),
+  P("SunRays", rays, "Sun rays", "Promienie słońca", "Rays around the sun, faint ones around the moon", "Promienie wokół słońca, słabsze wokół księżyca"),
+  P("SunBeams", beams, "Sun beams", "Snopy światła", "Beams of light between trees and houses", "Snopy światła między drzewami i domami"),
+  T("Sky and weather", "Niebo i pogoda"),
+#if defined(__G1)
+  F("ValleySky", valley, "Sky of the Mining Valley", "Niebo Górniczej Doliny", "The sky of the game with its barrier. Off: the clouds of zVisuals", "Niebo gry razem z barierą. Wyłączone: chmury zVisuals"),
+  P("ViewDistance", view, "View distance", "Zasięg widzenia", "0: as in the game. 100: the whole map. Less also means more fog", "0: jak w grze. 100: cała mapa. Mniej to także więcej mgły"),
+  P("Clouds", clouds, "Clouds", "Chmury", "With the sky of the valley: only the shadows of clouds", "Przy niebie doliny: tylko cienie chmur na ziemi"),
+#else
+  P("Clouds", clouds, "Clouds", "Chmury", "Clouds with volume, lit by the sun", "Przestrzenne chmury oświetlone słońcem"),
+#endif
+  P("SoftSky", sky, "Soft sky", "Gładkie niebo", "A sky without hard patches, and brighter stars", "Niebo bez ostrych plam i jaśniejsze gwiazdy"),
+  P("SunnyAir", air, "Sunny air", "Powietrze w słońcu", "The air takes the color of the sun", "Powietrze nabiera koloru słońca"),
+  P("MorningMist", mist, "Morning mist", "Poranna mgła", "Low mist in the morning and after rain", "Niska mgła rano i po deszczu"),
+  P("Wind", wind, "Wind", "Wiatr", "Branches sway, leaves tremble", "Gałęzie się kołyszą, liście drżą"),
+  T("Water", "Woda"),
+  P("Water", water, "Water and its mirror", "Woda i lustro wody", "Waves, foam, reflections and depth", "Fale, piana, odbicia i głębia"),
+  P("WetGround", wet, "Wet ground", "Mokra ziemia", "Puddles and dark ground after rain", "Kałuże i ciemna ziemia po deszczu"),
+  T("Ground and surfaces", "Ziemia i powierzchnie"),
+  P("Grass", grass, "Grass", "Trawa", "Grass and plants on the ground", "Trawa i rośliny na ziemi"),
+  P("GroundCover", litter, "Stones and leaves", "Kamyki i liście", "Small stones and leaves on the ground", "Małe kamienie i liście na ziemi"),
+  P("RockShape", rocks, "Shape of rocks", "Kształt skał", "Cliffs, walls and roofs are not flat any more", "Skały, mury i dachy nie są już płaskie"),
+  P("Relief", relief, "Relief", "Wypukłość tekstur", "Stones, planks and ground get depth", "Kamienie, deski i ziemia mają głębię"),
+  P("SurfaceDetail", detail, "Surface detail", "Drobna faktura", "Fine grain of stone, wood and soil from close by", "Drobna faktura kamienia, drewna i ziemi z bliska"),
+  P("Gloss", gloss, "Gloss", "Połysk", "Metal and wet stone shine a little", "Metal i mokry kamień lekko błyszczą"),
+  T("Air and fire", "Powietrze i ogień"),
+  P("GlowingAir", glowAir, "Glowing air", "Świecące powietrze", "The air around fires and spells glows", "Powietrze wokół ognia i czarów świeci"),
+  P("Sparks", sparks, "Sparks", "Iskry", "Sparks rise from fires and torches", "Iskry lecą z ognisk i pochodni"),
+  P("HeatHaze", haze, "Heat haze", "Drgające powietrze", "The air above fires shimmers", "Powietrze nad ogniem drga"),
+  P("Dust", dust, "Dust", "Kurz", "Dust in the light of lamps and the sun", "Kurz w świetle lamp i słońca"),
+  P("Fireflies", fireflies, "Fireflies", "Świetliki", "At night in forests", "Nocą w lasach"),
+};
+#undef T
+#undef P
+#undef F
+static constexpr int kCount = sizeof(kEntries) / sizeof(kEntries[0]);
+
+// Polish on a Polish Windows, and also in Poland with an English one. The button in the window changes it
+static int g_language = -1;
+static int Language() {
+  if (g_language < 0) g_language = zoptions->ReadInt(zSTRING("VISUALS"), "PanelPolish", PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_POLISH || GetUserGeoID(GEOCLASS_NATION) == 191) ? 1 : 0;
+  return g_language;
+}
+static const wchar_t* Say(const wchar_t* en, const wchar_t* pl) { return Language() ? pl : en; }
+
+// ================================================================ letters
+struct Corner { float x, y, z, rhw; DWORD color, specular; float u, v; };
+struct Letter { float u, v, w, advance; };
+struct Font { std::unordered_map<wchar_t, Letter> letters; float high = 0; };
+static Font g_fonts[2];
+static zCTexture* g_atlas = nullptr;
+static int g_side = 0;
+static float g_scale = 0;
+static std::vector<Corner> g_corners;
+
+static bool MakeAtlas(float scale) {
+  g_side = scale > 1.05f ? 1024 : 512;
+  BITMAPINFO info{};
+  info.bmiHeader = { sizeof(BITMAPINFOHEADER), g_side, -g_side, 1, 32, BI_RGB };
+  void* bits = nullptr;
+  const HDC dc = CreateCompatibleDC(nullptr);
+  const HBITMAP map = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+  if (!dc || !map) { if (map) DeleteObject(map); if (dc) DeleteDC(dc); return false; }
+  const HGDIOBJ oldMap = SelectObject(dc, map);
+  SetTextColor(dc, RGB(255, 255, 255));
+  SetBkMode(dc, TRANSPARENT);
+  // a white spot for everything without letters
+  for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) ((DWORD*)bits)[y * g_side + x] = 0xFFFFFF;
+  std::wstring all;
+  for (wchar_t c = 32; c < 127; c++) all += c;
+  all += L"ąćęłńóśźżĄĆĘŁŃÓŚŹŻ";
+  int x = 12, y = 1;
+  bool fits = true;
+  for (int f = 0; f < 2; f++) {
+    Font& font = g_fonts[f];
+    font.letters.clear();
+    const HFONT made = CreateFontW(-(int)lroundf((f ? 17 : 15) * scale), 0, 0, 0, f ? FW_SEMIBOLD : FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    const HGDIOBJ oldFont = SelectObject(dc, made);
+    TEXTMETRICW m{};
+    GetTextMetricsW(dc, &m);
+    font.high = (float)m.tmHeight;
+    for (wchar_t c : all) {
+      SIZE s{};
+      GetTextExtentPoint32W(dc, &c, 1, &s);
+      if (x + s.cx + 6 > g_side) { x = 1; y += m.tmHeight + 2; }
+      if (y + m.tmHeight + 2 > g_side) { fits = false; break; }
+      TextOutW(dc, x + 2, y, &c, 1);
+      font.letters[c] = { (float)x, (float)y, (float)s.cx + 4, (float)s.cx };
+      x += s.cx + 6;
+    }
+    x = 1; y += m.tmHeight + 2;
+    SelectObject(dc, oldFont);
+    DeleteObject(made);
+  }
+  GdiFlush();
+  if (!fits) Log("!!! panel: not all letters fit");
+
+  // DXT3: 4 bits of alpha for each pixel, and one color, white
+  zCTextureConvert* memory = zrenderer->CreateTextureConvert();
+  zCTexture* texture = zrenderer->CreateTexture();
+  bool fine = memory && texture;
+  if (fine) {
+    zCTextureInfo want;
+    want.texFormat = zRND_TEX_FORMAT_DXT3;
+    want.sizeX = want.refSizeX = want.sizeY = want.refSizeY = g_side;
+    want.numMipMap = 1;
+    memory->Lock(2);
+    void* to = nullptr;
+    int pitch = 0;
+    fine = memory->SetTextureInfo(want) && memory->GetTextureBuffer(0, to, pitch) && to;
+    if (fine) {
+      BYTE* out = (BYTE*)to;
+      for (int by = 0; by < g_side; by += 4) for (int bx = 0; bx < g_side; bx += 4, out += 16) {
+        for (int r = 0; r < 4; r++) {
+          WORD row = 0;
+          for (int k = 0; k < 4; k++) row |= (WORD)((((DWORD*)bits)[(by + r) * g_side + bx + k] >> 8 & 255) * 15 / 255) << (k * 4);
+          memcpy(out + r * 2, &row, 2);
+        }
+        const WORD color[4] = { 0xFFFF, 0xFFFF, 0, 0 };
+        memcpy(out + 8, color, 8);
+      }
+    }
+    memory->Unlock();
+    // the engine must not look for a file with it
+    texture->cacheState = zRES_CACHED_IN;
+    fine = fine && zCTextureExchange::CopyContents(memory, texture);
+  }
+  if (memory) delete memory;
+  SelectObject(dc, oldMap);
+  DeleteObject(map);
+  DeleteDC(dc);
+  if (!fine) { if (texture) texture->Release(); return false; }
+  texture->hasAlpha = TRUE;
+  if (g_atlas) g_atlas->Release();
+  g_atlas = texture;
+  g_scale = scale;
+  return true;
+}
+
+// ================================================================ drawing
+static void Quad(float x, float y, float w, float h, float u, float v, float uw, float vh, DWORD color) {
+  const float s = 1.0f / g_side;
+  const Corner c[4] = {
+    { x - 0.5f, y - 0.5f, 0, 1, color, 0, u * s, v * s }, { x + w - 0.5f, y - 0.5f, 0, 1, color, 0, (u + uw) * s, v * s },
+    { x + w - 0.5f, y + h - 0.5f, 0, 1, color, 0, (u + uw) * s, (v + vh) * s }, { x - 0.5f, y + h - 0.5f, 0, 1, color, 0, u * s, (v + vh) * s } };
+  for (int i : { 0, 1, 2, 0, 2, 3 }) g_corners.push_back(c[i]);
+}
+static void Box(float x, float y, float w, float h, DWORD color) { if (w > 0 && h > 0) Quad(roundf(x), roundf(y), roundf(w), roundf(h), 3, 3, 2, 2, color); }
+static float Wide(const std::wstring& text, int font) { float w = 0; for (wchar_t c : text) { const auto it = g_fonts[font].letters.find(c); if (it != g_fonts[font].letters.end()) w += it->second.advance; } return w; }
+static void Write(float x, float y, const std::wstring& text, int font, DWORD color) {
+  x = roundf(x); y = roundf(y);
+  for (wchar_t c : text) {
+    const auto it = g_fonts[font].letters.find(c);
+    if (it == g_fonts[font].letters.end()) continue;
+    const Letter& l = it->second;
+    if (c != L' ') Quad(x - 2, y, l.w, g_fonts[font].high, l.u, l.v, l.w, g_fonts[font].high, color);
+    x += l.advance;
+  }
+}
+
+// GD3D11 leaves out lists of triangles. It says who it is by the functions it has for plugins
+static bool OnlyFans() {
+  static const bool only = [] {
+    const HMODULE m = GetModuleHandleA("ddraw.dll");
+    if (m && GetProcAddress(m, "GDX_SetFogColor")) return true;
+    for (const char* n : { "g2a.dll", "g2a_avx.dll", "g2a_avx2.dll", "g1.dll", "g1_avx.dll" }) if (GetModuleHandleA(n)) return true;
+    return false;
+  }();
+  return only;
+}
+// Every state is set with the functions of the engine, so that it knows about them
+static void Show() {
+  IDirect3DDevice7* device = zCRnd_D3D::xd3d_pd3dDevice7;
+  if (!device || !g_atlas || g_corners.empty()) return;
+  const zTRnd_AlphaBlendFunc oldBlend = zrenderer->GetAlphaBlendFunc();
+  const zTRnd_ZBufferCmp oldCompare = zrenderer->GetZBufferCompare();
+  const int oldWrite = zrenderer->GetZBufferWriteEnabled();
+  zrenderer->SetAlphaBlendFunc(zRND_ALPHA_FUNC_BLEND);
+  zrenderer->SetZBufferCompare(zRND_ZBUFFER_CMP_ALWAYS);
+  zrenderer->SetZBufferWriteEnabled(FALSE);
+  zCRnd_D3D* d3d = (zCRnd_D3D*)zrenderer;
+  const struct { D3DRENDERSTATETYPE state; unsigned long value; } states[] = {
+    { D3DRENDERSTATE_ALPHABLENDENABLE, TRUE }, { D3DRENDERSTATE_SRCBLEND, D3DBLEND_SRCALPHA }, { D3DRENDERSTATE_DESTBLEND, D3DBLEND_INVSRCALPHA },
+    { D3DRENDERSTATE_ALPHATESTENABLE, FALSE }, { D3DRENDERSTATE_ZENABLE, TRUE }, { D3DRENDERSTATE_ZWRITEENABLE, FALSE }, { D3DRENDERSTATE_ZFUNC, D3DCMP_ALWAYS },
+    { D3DRENDERSTATE_CULLMODE, D3DCULL_NONE }, { D3DRENDERSTATE_FOGENABLE, FALSE }, { D3DRENDERSTATE_SPECULARENABLE, FALSE }, { D3DRENDERSTATE_LIGHTING, FALSE },
+  };
+  constexpr int kStates = sizeof(states) / sizeof(states[0]);
+  unsigned long before[kStates];
+  for (int i = 0; i < kStates; i++) { before[i] = d3d->xd3d_actRenderState[states[i].state]; d3d->XD3D_SetRenderState(states[i].state, states[i].value); }
+  const struct { D3DTEXTURESTAGESTATETYPE state; unsigned long value; } stages[] = {
+    { D3DTSS_COLOROP, D3DTOP_MODULATE }, { D3DTSS_COLORARG1, D3DTA_TEXTURE }, { D3DTSS_COLORARG2, D3DTA_DIFFUSE },
+    { D3DTSS_ALPHAOP, D3DTOP_MODULATE }, { D3DTSS_ALPHAARG1, D3DTA_TEXTURE }, { D3DTSS_ALPHAARG2, D3DTA_DIFFUSE },
+    { D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP }, { D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP }, { D3DTSS_MINFILTER, D3DTFN_LINEAR }, { D3DTSS_MAGFILTER, D3DTFG_LINEAR },
+    { D3DTSS_TEXCOORDINDEX, 0 }, { D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE },
+  };
+  constexpr int kStages = sizeof(stages) / sizeof(stages[0]);
+  unsigned long stageBefore[kStages], second[2] = {};
+  for (int i = 0; i < kStages; i++) {
+    // GD3D11 does not answer: then what the engine normally has
+    stageBefore[i] = stages[i].state == D3DTSS_ADDRESSU || stages[i].state == D3DTSS_ADDRESSV ? D3DTADDRESS_WRAP : stages[i].value;
+    device->GetTextureStageState(0, stages[i].state, &stageBefore[i]);
+    device->SetTextureStageState(0, stages[i].state, stages[i].value);
+  }
+  device->GetTextureStageState(1, D3DTSS_COLOROP, &second[0]);
+  device->GetTextureStageState(1, D3DTSS_ALPHAOP, &second[1]);
+  device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+  device->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+  d3d->SetTexture(0, g_atlas);
+  constexpr size_t kMost = 3 * 2000;
+  for (size_t at = 0; at < g_corners.size(); at += OnlyFans() ? 6 : kMost) {
+    if (OnlyFans()) { Corner p[4] = { g_corners[at], g_corners[at + 1], g_corners[at + 2], g_corners[at + 5] }; device->DrawPrimitive(D3DPT_TRIANGLEFAN, D3DFVF_TLVERTEX, p, 4, 0); }
+    else device->DrawPrimitive(D3DPT_TRIANGLELIST, D3DFVF_TLVERTEX, &g_corners[at], (DWORD)std::min(kMost, g_corners.size() - at), 0);
+  }
+  d3d->SetTexture(0, nullptr);
+  for (int i = 0; i < kStages; i++) device->SetTextureStageState(0, stages[i].state, stageBefore[i]);
+  device->SetTextureStageState(1, D3DTSS_COLOROP, second[0] ? second[0] : D3DTOP_DISABLE);
+  device->SetTextureStageState(1, D3DTSS_ALPHAOP, second[1] ? second[1] : D3DTOP_DISABLE);
+  for (int i = 0; i < kStates; i++) d3d->XD3D_SetRenderState(states[i].state, before[i]);
+  zrenderer->SetAlphaBlendFunc(oldBlend);
+  zrenderer->SetZBufferCompare(oldCompare);
+  zrenderer->SetZBufferWriteEnabled(oldWrite);
+}
+
+// ================================================================ the window
+static bool g_open = false, g_paused = false, g_left = false, g_clicked = false, g_right = false, g_byKeys = false;
+static int g_bars = 0, g_drag = -1, g_chosen = 1;
+static float g_x = 0, g_y = 0, g_scroll = 0, g_grab = 0;
+// what it was when the window was opened, and what a switched off effect goes back to
+static Settings g_before;
+static float g_last[kCount];
+static const int kBar = 1000;
+
+static bool Test() { static const bool test = GetEnvironmentVariableA("ZVISUALS_PANEL", nullptr, 0) > 0; return test; }
+
+// ---- the clock. While it is moved only the light follows. The people get their daily routine for the new hour when the window closes, because
+// that takes a moment
+static int g_minutesBefore = -1, g_minutesOpened = -1;
+static int Minutes() {
+  oCWorldTimer* timer = ogame ? ogame->GetWorldTimer() : nullptr;
+  int hour = 0, minute = 0;
+  if (timer) timer->GetTime(hour, minute);
+  return hour * 60 + minute;
+}
+static void SetMinutes(int minutes) {
+  minutes = std::clamp(minutes, 0, 24 * 60 - 1);
+  if (oCWorldTimer* timer = ogame ? ogame->GetWorldTimer() : nullptr) if (minutes != Minutes()) {
+    timer->SetTime(minutes / 60, minutes % 60);
+    // the clock counts in parts of an hour, and a rounded one would show the minute before
+    if (Minutes() != minutes) timer->SetFullTime(timer->GetFullTime() + 400);
+  }
+}
+static void ClockDone() {
+  const int now = Minutes();
+  if (g_minutesOpened < 0 || !ogame || now == g_minutesOpened) return;
+  ogame->SetTime(ogame->GetWorldTimer()->GetDay(), now / 60, now % 60);
+  Log("panel: clock %d:%02d, was %d:%02d", now / 60, now % 60, g_minutesOpened / 60, g_minutesOpened % 60);
+  g_minutesOpened = now;
+}
+
+static void Set(int i, float value) {
+  const Entry& e = kEntries[i];
+  if (!e.key) return;
+  if (e.clock) return;
+  if (e.flag) { g_wanted.*e.flag = value > 0; return; }
+  value = std::clamp(value, 0.0f, 2.0f);
+  if (value > 0) g_last[i] = value;
+  g_wanted.*e.value = value;
+}
+static bool IsOn(int i) { const Entry& e = kEntries[i]; return e.clock || (e.flag ? g_wanted.*e.flag : g_wanted.*e.value > 0); }
+// what a setting is at first. The exposure makes the picture too bright for many
+static float Usual(int i) { return kEntries[i].value == &Settings::daylight ? 0.0f : 1.0f; }
+static void Switch(int i) { if (kEntries[i].key && !kEntries[i].clock) Set(i, IsOn(i) ? 0 : kEntries[i].flag ? 1 : g_last[i] > 0 ? g_last[i] : 1); }
+
+// into the options of the game, which it writes when it ends, and into the file, for the case that it does not end by itself
+static void Save() {
+  char exe[MAX_PATH] = {};
+  GetModuleFileNameA(nullptr, exe, MAX_PATH);
+  std::string path = exe;
+  path = path.substr(0, path.find_last_of("/\\") + 1) + "Gothic.ini";
+  int changed = 0;
+  for (const Entry& e : kEntries) {
+    if (!e.key || e.clock) continue;
+    if (e.flag ? g_wanted.*e.flag == g_before.*e.flag : fabsf(g_wanted.*e.value - g_before.*e.value) < 0.004f) continue;
+    const int value = e.flag ? (g_wanted.*e.flag ? 1 : 0) : (int)lroundf(g_wanted.*e.value * 100);
+    // ValleySky is read as percent
+    const int written = e.flag == &Settings::valley ? value * 100 : value;
+    zoptions->WriteInt(zSTRING("VISUALS"), e.key, written, 0);
+    WritePrivateProfileStringA("VISUALS", e.key, std::to_string(written).c_str(), path.c_str());
+    Log("panel: %s = %d", e.key, written);
+    changed++;
+  }
+  if (changed) g_before = g_wanted;
+}
+
+static void Close(bool unpause) {
+  if (!g_open) return;
+  g_open = false;
+  g_drag = -1;
+  if (unpause && g_paused && ogame) ogame->Unpause();
+  if (ogame) ogame->SetShowPlayerStatus(g_bars);
+  g_paused = false;
+  ClockDone();
+  zinput->ClearKeyBuffer();
+  Save();
+}
+
+// Gets every key while the window is open, so that the game sees none
+struct Catcher : zCInputCallback { int HandleEvent(int key) override; };
+static Catcher* g_catcher = nullptr;
+static ULONGLONG g_openedAt = 0;
+static void Choose(int way) { do g_chosen = (g_chosen + way + kCount) % kCount; while (!kEntries[g_chosen].key); g_byKeys = true; }
+int Catcher::HandleEvent(int key) {
+  if (!g_open) return FALSE;
+  const Entry& e = kEntries[g_chosen];
+  switch (key) {
+    case KEY_ESCAPE: Close(true); break;
+    case KEY_F7: if (GetTickCount64() - g_openedAt > 250) Close(true); break;
+    case KEY_UPARROW: Choose(-1); break;
+    case KEY_DOWNARROW: Choose(1); break;
+    case KEY_LEFTARROW: if (e.clock) SetMinutes((Minutes() - 1) / 15 * 15); else Set(g_chosen, e.value ? roundf(g_wanted.*e.value * 20 - 1) / 20 : 0); break;
+    case KEY_RIGHTARROW: if (e.clock) SetMinutes((Minutes() + 15) / 15 * 15); else Set(g_chosen, e.value ? roundf(g_wanted.*e.value * 20 + 1) / 20 : 1); break;
+    case KEY_RETURN: case KEY_SPACE: Switch(g_chosen); break;
+    case KEY_BACKSPACE: if (e.clock) SetMinutes(g_minutesBefore); else Set(g_chosen, Usual(g_chosen)); break;
+    case MOUSE_WHEELUP: g_scroll -= 3; g_byKeys = false; break;
+    case MOUSE_WHEELDOWN: g_scroll += 3; g_byKeys = false; break;
+    case MOUSE_BUTTONRIGHT: g_right = true; break;
+    default: break;
+  }
+  return TRUE;
+}
+static void Open() {
+  if (!g_catcher) g_catcher = new Catcher;
+  g_catcher->SetEnableHandleEvent(TRUE);
+  g_catcher->SetHandleEventTop();
+  g_paused = !ogame->IsOnPause();
+#if defined(__G1)
+  if (g_paused) ogame->Pause();
+#else
+  if (g_paused) ogame->Pause(FALSE);
+#endif
+  if (g_paused && ogame->pause_screen) screen->RemoveItem(ogame->pause_screen);
+  g_bars = ogame->GetShowPlayerStatus();
+  ogame->SetShowPlayerStatus(FALSE);
+  if (g_x <= 0) { g_x = zrenderer->vid_ydim * 0.3f; g_y = zrenderer->vid_ydim * 0.3f; }
+  g_before = g_wanted;
+  for (int i = 0; i < kCount; i++) if (kEntries[i].value && g_wanted.*kEntries[i].value > 0) g_last[i] = g_wanted.*kEntries[i].value;
+  g_minutesBefore = g_minutesOpened = Minutes();
+  g_openedAt = GetTickCount64();
+  g_open = true;
+}
+
+static bool Button(float x, float y, float w, float h, const wchar_t* text) {
+  const bool over = g_x >= x && g_x < x + w && g_y >= y && g_y < y + h;
+  Box(x, y, w, h, over ? 0xFF6E5A34 : 0xFF3A3228);
+  Write(x + (w - Wide(text, 0)) / 2, y + (h - g_fonts[0].high) / 2, text, 0, 0xFFF0E6D2);
+  return over && g_clicked;
+}
+
+static void Draw() {
+  const float H = (float)zrenderer->vid_ydim, s = std::clamp(H / 1080.0f, 0.75f, 2.2f);
+  if ((!g_atlas || g_scale != s) && !MakeAtlas(s)) { static int failed = 0; if (failed++ == 0) Log("!!! panel: no texture for the letters"); if (failed > 200) Close(true); return; }
+  g_corners.clear();
+  const float X = 16 * s, Y = 16 * s, W = 500 * s, tall = H - 32 * s, head = 40 * s, foot = 92 * s, row = 27 * s, pad = 14 * s;
+  Box(X - 1, Y - 1, W + 2, tall + 2, 0xFF6E5A34);
+  Box(X, Y, W, tall, 0xE6181512);
+  Box(X, Y, W, head, 0xFF2A241C);
+  Write(X + pad, Y + (head - g_fonts[1].high) / 2, Say(L"zVisuals - settings", L"zVisuals - ustawienia"), 1, 0xFFF2D9A0);
+  const wchar_t* keys = Say(L"F7 closes, F8 compares", L"F7 zamyka, F8 porównuje");
+  const float flagW = 34 * s;
+  if (Button(X + W - pad - flagW, Y + 8 * s, flagW, head - 16 * s, Language() ? L"EN" : L"PL")) { g_language = !Language(); zoptions->WriteInt(zSTRING("VISUALS"), "PanelPolish", g_language, 0); }
+  Write(X + W - pad - flagW - 10 * s - Wide(keys, 0), Y + (head - g_fonts[0].high) / 2, keys, 0, 0xFF9C917E);
+
+  // the list: only whole rows are shown
+  const float top = Y + head + 6 * s, room = tall - head - foot - 12 * s;
+  const int seen = std::max((int)(room / row), 1), most = std::max(kCount - seen, 0);
+  if (g_byKeys) { if (g_chosen < g_scroll + 1) g_scroll = (float)g_chosen - 1; if (g_chosen > g_scroll + seen - 1) g_scroll = (float)(g_chosen - seen + 1); }
+  // the bar at the side
+  const float barX = X + W - 10 * s, barH = seen * row, thumb = barH * seen / kCount;
+  if (most > 0) {
+    float at = top + (barH - thumb) * std::clamp(g_scroll / most, 0.0f, 1.0f);
+    if (g_clicked && g_x >= barX - 6 * s && g_x < X + W && g_y >= top && g_y < top + barH) { g_drag = kBar; g_grab = g_y >= at && g_y < at + thumb ? g_y - at : thumb / 2; g_byKeys = false; }
+    if (g_drag == kBar) g_scroll = (g_y - g_grab - top) / (barH - thumb) * most;
+    g_scroll = std::clamp(g_scroll, 0.0f, (float)most);
+    at = top + (barH - thumb) * g_scroll / most;
+    Box(barX, top, 5 * s, barH, 0xFF2A241C);
+    Box(barX, at, 5 * s, thumb, g_drag == kBar ? 0xFFF2D9A0 : 0xFF8A7446);
+  }
+  else g_scroll = 0;
+
+  const float slideX = X + W * 0.53f, slideW = W * 0.33f;
+  const int first = (int)lroundf(g_scroll);
+  for (int i = first; i < std::min(first + seen, kCount); i++) {
+    const Entry& e = kEntries[i];
+    const float y = top + (i - first) * row, mid = y + row / 2, textY = y + (row - g_fonts[0].high) / 2;
+    if (!e.key) {
+      Write(X + pad, y + (row - g_fonts[1].high) / 2, e.name[Language()], 1, 0xFFE0B867);
+      Box(X + pad, y + row - 2 * s, W - 2 * pad - 10 * s, 1, 0xFF4A3F2C);
+      continue;
+    }
+    const bool over = g_drag < 0 && g_x >= X && g_x < barX - 6 * s && g_y >= y && g_y < y + row;
+    static float lastX = 0, lastY = 0;
+    if (over && (g_x != lastX || g_y != lastY || g_clicked)) { g_chosen = i; g_byKeys = false; lastX = g_x; lastY = g_y; }
+    if (g_chosen == i) Box(X + 4 * s, y, barX - X - 12 * s, row, 0x40C9A050);
+    if (e.clock) {
+      Write(X + pad + 24 * s, textY, e.name[Language()], 0, 0xFFF0E6D2);
+      if (over && g_right) SetMinutes(g_minutesBefore);
+      if (over && g_clicked && g_x >= slideX - 8 * s) g_drag = i;
+      if (g_drag == i) { SetMinutes((int)lroundf(std::clamp((g_x - slideX) / slideW, 0.0f, 1.0f) * 96) * 15); g_chosen = i; }
+      const int now = Minutes();
+      const float to = slideX + slideW * now / 1440;
+      Box(slideX, mid - 2 * s, slideW, 4 * s, 0xFF3A3228);
+      // night, morning, day, evening
+      Box(slideX + slideW * 6 / 24, mid - 2 * s, slideW * 14 / 24, 4 * s, 0xFFC9A050);
+      for (int h = 6; h < 24; h += 6) Box(slideX + slideW * h / 24, mid - 5 * s, 1, 10 * s, 0xFF6E5A34);
+      Box(to - 4 * s, mid - 8 * s, 8 * s, 16 * s, g_drag == i ? 0xFFFFFFFF : 0xFFF2D9A0);
+      wchar_t text[8];
+      swprintf(text, 8, L"%d:%02d", now / 60, now % 60);
+      Write(barX - 14 * s - Wide(text, 0), textY, text, 0, 0xFFF0E6D2);
+      continue;
+    }
+    const bool on = IsOn(i);
+    const float side = 15 * s, boxX = X + pad, boxY = mid - side / 2;
+    Box(boxX, boxY, side, side, 0xFF8A7446);
+    Box(boxX + s, boxY + s, side - 2 * s, side - 2 * s, 0xFF1E1A15);
+    if (on) Box(boxX + 4 * s, boxY + 4 * s, side - 8 * s, side - 8 * s, 0xFFF2D9A0);
+    Write(boxX + side + 9 * s, textY, e.name[Language()], 0, on ? 0xFFF0E6D2 : 0xFF8C8373);
+    if (over && g_right) Set(i, Usual(i));
+    if (!e.value) { if (over && g_clicked) Switch(i); continue; }
+    if (over && g_clicked) { if (g_x >= slideX - 8 * s) { g_drag = i; } else Switch(i); }
+    if (g_drag == i) {
+      float v = roundf(std::clamp((g_x - slideX) / slideW, 0.0f, 1.0f) * 200) / 100;
+      // the middle is easy to find
+      if (fabsf(v - 1) < 0.035f) v = 1;
+      Set(i, v);
+      g_chosen = i;
+    }
+    const float value = g_wanted.*e.value, at = slideX + slideW * value / 2;
+    Box(slideX, mid - 2 * s, slideW, 4 * s, 0xFF3A3228);
+    Box(slideX, mid - 2 * s, at - slideX, 4 * s, 0xFFC9A050);
+    Box(slideX + slideW / 2, mid - 5 * s, 1, 10 * s, 0xFF6E5A34);
+    Box(at - 4 * s, mid - 8 * s, 8 * s, 16 * s, g_drag == i ? 0xFFFFFFFF : 0xFFF2D9A0);
+    const std::wstring number = std::to_wstring((int)lroundf(value * 100));
+    Write(barX - 14 * s - Wide(number, 0), textY, number, 0, 0xFFF0E6D2);
+  }
+
+  // what the chosen one does, and what counts for all
+  const float footY = Y + tall - foot;
+  Box(X, footY, W, foot, 0xFF2A241C);
+  Write(X + pad, footY + 7 * s, kEntries[g_chosen].hint[Language()], 0, 0xFFF2D9A0);
+  Write(X + pad, footY + 27 * s, Say(L"Right button: back to the default. Changes are kept when the panel closes", L"Prawy przycisk: wartość domyślna. Zapis przy zamknięciu panelu"), 0, 0xFF9C917E);
+  const float by = footY + foot - 34 * s, bh = 26 * s, bw = (W - 2 * pad - 16 * s) / 3;
+  if (Button(X + pad, by, bw, bh, Say(L"Defaults", L"Domyślne"))) for (int i = 0; i < kCount; i++) Set(i, Usual(i));
+  if (Button(X + pad + bw + 8 * s, by, bw, bh, Say(L"Undo changes", L"Cofnij zmiany"))) { g_wanted = g_before; SetMinutes(g_minutesBefore); }
+  const bool leave = Button(X + pad + 2 * (bw + 8 * s), by, bw, bh, Say(L"Save and close", L"Zapisz i zamknij"));
+
+  // the pointer
+  for (int i = 0; i < 14; i++) { Box(g_x, g_y + i * s, (i + 2) * 0.72f * s, s + 1, 0xFF000000); if (i > 1) Box(g_x + s, g_y + i * s, (i - 1) * 0.72f * s, s + 1, 0xFFFFFFFF); }
+  Show();
+  if (leave) Close(true);
+}
+
+// for tests: ZVISUALS_PANEL = opens it, moves things as a hand would do it, and saves what can be seen
+static bool TestHand() {
+  static int frame = 0;
+  static float s = 0;
+  s = std::clamp(zrenderer->vid_ydim / 1080.0f, 0.75f, 2.2f);
+  const float X = 16 * s, W = 500 * s, top = 16 * s + 46 * s, row = 27 * s;
+  auto place = [&](const char* key) { for (int i = 0; i < kCount; i++) if (kEntries[i].key && !strcmp(kEntries[i].key, key)) { const float most = (float)std::max(kCount - (int)((zrenderer->vid_ydim - 32 * s - 144 * s) / row), 0); g_scroll = std::clamp(i - 8.0f, 0.0f, most); g_y = top + (i - lroundf(g_scroll) + 0.5f) * row; return i; } return 0; };
+  static int water = 0, grass = 0;
+  bool down = false;
+  frame++;
+  if (frame == 1) { water = place("Water"); g_x = X + W * 0.53f + W * 0.33f * 0.5f; }
+  if (frame > 60 && frame < 100) { down = true; g_x = X + W * 0.53f + W * 0.33f * std::max(0.5f - (frame - 60) * 0.02f, 0.0f); }
+  if (frame == 160) { Log("TEST panel: water is %.2f, should be 0", g_wanted.water); grass = place("Grass"); g_x = X + 20 * s; }
+  if (frame == 165) down = true;
+  if (frame == 220) { Log("TEST panel: grass is %.2f, should be 0", g_wanted.grass); down = true; }
+  if (frame == 230) g_right = true;
+  if (frame == 280) { Log("TEST panel: grass is %.2f, should be 1", g_wanted.grass); place("Water"); }
+  if (frame == 281) g_right = true;
+  if (frame == 340) Log("TEST panel: water is %.2f, should be 1", g_wanted.water);
+  if (frame == 341) Set(water, 0.6f);
+  if (frame == 342) { SetMinutes(21 * 60 + 45); Log("TEST panel: clock %d, should be 1305", Minutes()); }
+  if (frame == 343) { place("Hour"); const float was = g_wanted.daylight; for (int i = 0; i < kCount; i++) if (kEntries[i].value == &Settings::daylight) { Set(i, 1); Set(i, Usual(i)); } Log("TEST panel: exposure was %.2f, default %.2f, should be 0", was, g_wanted.daylight); }
+  if (frame == 400) { g_catcher->HandleEvent(KEY_ESCAPE); Log("TEST panel: %s, game %s", g_open ? "STILL OPEN" : "closed", ogame->IsOnPause() ? "STILL PAUSED" : "goes on"); }
+  return down;
+}
+static void Picture() {
+  static int frame = 0;
+  frame++;
+  for (int at : { 55, 155, 215, 341, 395 }) if (frame == at) { char path[64]; sprintf(path, "zVisuals-panel-%03d.bmp", at); Post_Save(path); }
+}
+
+static zCView* g_view = nullptr;
+static void __fastcall Blit_h(void*, void*) {
+  if (!g_open || !zrenderer || !ogame) return;
+  // somebody else has ended the pause
+  if (g_paused && !ogame->IsOnPause()) { Close(false); return; }
+  bool left;
+  if (Test()) left = TestHand();
+  else {
+    float x = 0, y = 0, z = 0;
+    zinput->GetMousePos(x, y, z);
+    const float k = 1.7f * zrenderer->vid_ydim / 1080.0f;
+    g_x = std::clamp(g_x + x * k, 0.0f, (float)zrenderer->vid_xdim - 1);
+    g_y = std::clamp(g_y + y * k, 0.0f, (float)zrenderer->vid_ydim - 1);
+    left = zinput->GetMouseButtonPressedLeft() != 0;
+  }
+  if (!g_open) return;
+  g_clicked = left && !g_left;
+  if (!left) g_drag = -1;
+  g_left = left;
+  Draw();
+  g_right = false;
+  if (Test()) Picture();
+}
+
+// A view of the engine with a drawing function of our own. The entry in front of the first function says which class it has: other plugins
+// ask for it with dynamic_cast
+static void PrepareView() {
+  static void* entries[65];
+  g_view = new zCView(0, 0, 8192, 8192);
+  memcpy(entries, *(void***)g_view - 1, sizeof(entries));
+  // zCView::Blit is the tenth function in Gothic I and the eleventh in Gothic II
+  entries[1 + At(9, 10)] = (void*)&Blit_h;
+  *(void***)g_view = entries + 1;
+}
+
+// A load while the window is open: the pause would stay, and the new world would never begin
+void __fastcall LoadSavegame_h(void*, void*, int, int);
+static auto Hook_LoadSavegame = Union::CreateHook((void*)At(0x0063C2A0, 0x006C67D0), &LoadSavegame_h, Union::HookType::Hook_Detours);
+void __fastcall LoadSavegame_h(void* self, void* edx, int slot, int again) { Close(true); Hook_LoadSavegame(self, edx, slot, again); }
+
+bool Panel_Open() { return g_open; }
+// before the game draws its picture
+void Panel_Frame() {
+  if (!screen || !ogame || !oCNpc::player || !zoptions || !zinput) return;
+  static bool was = false;
+  static int frames = 0;
+  const bool down = Test() ? ++frames == 300 : (GetAsyncKeyState(VK_F7) & 0x8000) && GetActiveWindow();
+  if (down && !was && !g_open && !ogame->IsOnPause() && oCInformationManager::GetInformationManager().HasFinished()) { if (!g_view) PrepareView(); Open(); }
+  was = down;
+  if (!g_view) return;
+  // the last one in the list lies on top
+  screen->RemoveItem(g_view);
+  if (g_open) screen->InsertItem(g_view);
+}
+
+} // namespace ENGINE

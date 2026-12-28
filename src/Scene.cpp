@@ -265,9 +265,14 @@ static int WallOf(zCMaterial* m) {
   else if (has({ "WOODEN_WALL", "HOLZWAND", "FARM_WALL", "PLANKWALL" })) kind = SHAPE_PLANKS;
   return known[texture] = kind;
 }
+bool Scene_WaterNear(float x, float z) {
+  const int cx = (int)floorf(x / kCell), cz = (int)floorf(z / kCell);
+  for (int i = cx - 2; i <= cx + 2; i++) for (int k = cz - 2; k <= cz + 2; k++) if (g_waters.count(Key(i, k))) return true;
+  return false;
+}
 bool Scene_IsFall(void* polygon) {
   auto* p = (zCPolygon*)polygon;
-  if (!p->material || !p->material->texture || fabsf(p->polyPlane.normal[1]) > 0.8f) return false;
+  if (!p->material || !p->material->texture || fabsf(p->polyPlane.normal[1]) > 0.93f) return false;
   static std::unordered_map<zCTexture*, bool> known;
   static unsigned world = 0;
   if (world != Scene_Known()) { world = Scene_Known(); known.clear(); }
@@ -276,6 +281,18 @@ bool Scene_IsFall(void* polygon) {
   const zSTRING name = p->material->texture->GetObjectName();
   const char* text = name.ToChar();
   return known[p->material->texture] = text && strstr(text, "WFALL") && !strstr(text, "SURFACE");
+}
+// The splashes of the game at the foot of a waterfall: steep pieces with a torn texture. Ours has foam and spray of its own
+bool Scene_IsSplash(void* polygon) {
+  const zCPolygon* p = (const zCPolygon*)polygon;
+  if (!p->material || !p->material->texture || p->material->matGroup != zMAT_GROUP_WATER || fabsf(p->polyPlane.normal[1]) > 0.93f) return false;
+  static std::unordered_map<zCTexture*, bool> known;
+  static unsigned world = 0;
+  if (world != Scene_Known()) { world = Scene_Known(); known.clear(); }
+  const auto found = known.find(p->material->texture);
+  if (found != known.end()) return found->second;
+  const zSTRING name = p->material->texture->GetObjectName();
+  return known[p->material->texture] = name.ToChar() && strstr(name.ToChar(), "WFALL_HITSURFACE");
 }
 int Scene_Shape(void* polygon) {
   auto* p = (zCPolygon*)polygon;
@@ -290,6 +307,9 @@ bool Scene_CopyRock(int x, int z, RockSource& out) {
   if (cell == g_cells.end()) return false;
   bool any = false;
   for (zCPolygon* p : cell->second) if (Scene_Shape(p) || Scene_IsFall(p)) { any = true; break; }
+  // in Gothic I water that falls belongs to the water, and that is not in the squares
+  const auto wet = g_waters.find(Key(x, z));
+  if (!any && wet != g_waters.end()) for (zCPolygon* p : wet->second) if (Scene_IsFall(p)) { any = true; break; }
   if (!any) return false;
   bool mine = true;
   auto copy = [&](zCPolygon* p, bool water) {
@@ -315,7 +335,8 @@ bool Scene_CopyRock(int x, int z, RockSource& out) {
     const auto c = g_cells.find(Key(i, j)), w = g_waters.find(Key(i, j));
     if (c != g_cells.end() && (i != x || j != z)) for (zCPolygon* p : c->second) copy(p, false);
     // water is not in the squares, because it throws no shadow
-    if (w != g_waters.end()) for (zCPolygon* p : w->second) copy(p, true);
+    if (w != g_waters.end()) for (zCPolygon* p : w->second) { mine = i == x && j == z && Scene_IsFall(p); copy(p, true); }
+    mine = false;
   }
   return true;
 }
@@ -456,26 +477,115 @@ static void Shapes(const RockSource& from, std::vector<RockTriangle>& out, bool 
     for (int i = 0; i < count; i++) { t.p[0] = points[i]; t.p[1] = points[(i + 1) % count]; t.p[2] = m; t.edge[0] = edges[i]; t.edge[1] = t.edge[2] = 0; out.push_back(t); }
   }
 }
-void Scene_Rock(const RockSource& from, std::vector<RockTriangle>& out, std::vector<float>& obstacles, std::vector<float>& water, std::vector<RockFoot>& feet, std::vector<float>& falls) {
+// Water that falls in this square, in small triangles, so that it can bulge. Nine numbers for each corner: place, how far below the edge, how far
+// above the foot, the place across the water, how far from its side, the direction out of it.
+// mist: foam on the pool (last number 1) and spray over it (0)
+static float ToLine(Vec p, Vec a, Vec b) { const Vec d = b - a; return Length(p - (a + d * std::clamp(Dot(p - a, d) / std::max(Dot(d, d), 0.01f), 0.0f, 1.0f))); }
+static void Falls(const RockSource& from, std::vector<float>& out, std::vector<float>& mist) {
+  std::vector<const RockSource::Polygon*> all;
+  auto corner = [&](const RockSource::Polygon& p, int i) { return At(from.points[p.first + i % p.count]); };
+  // many have a second one for the other side
+  auto same = [&](const RockSource::Polygon& p, const RockSource::Polygon& q) {
+    if (p.count != q.count) return false;
+    for (int i = 0; i < p.count; i++) { bool found = false; for (int k = 0; k < q.count && !found; k++) found = Length(corner(p, i) - corner(q, k)) < 2; if (!found) return false; }
+    return true;
+  };
+  for (const auto& p : from.polygons) if (p.fall) { bool known = false; for (auto* q : all) if (same(p, *q)) { known = true; break; } if (!known) all.push_back(&p); }
+  // pieces that touch are one waterfall, with one edge, one foot and one direction, or there would be seams between them
+  std::vector<int> group(all.size());
+  for (size_t i = 0; i < all.size(); i++) group[i] = (int)i;
+  for (size_t i = 0; i < all.size(); i++) for (size_t k = 0; k < i; k++) {
+    if (group[i] == group[k]) continue;
+    bool touch = false;
+    for (int a = 0; a < all[i]->count && !touch; a++) for (int b = 0; b < all[k]->count && !touch; b++) touch = Length(corner(*all[i], a) - corner(*all[k], b)) < 12 || ToLine(corner(*all[i], a), corner(*all[k], b), corner(*all[k], b + 1)) < 8;
+    if (touch) { const int from_ = group[i], to = group[k]; for (int& g : group) if (g == from_) g = to; }
+  }
+  // its sides: steep edges that no other polygon of it has
+  struct Side { Vec a, b; };
+  std::vector<Side> sides;
+  for (auto* p : all) for (int i = 0; i < p->count; i++) {
+    const Vec a = corner(*p, i), b = corner(*p, i + 1), m = (a + b) * 0.5f;
+    if (fabsf(a.y - b.y) < Length(a - b) * 0.35f) continue;
+    bool shared = false;
+    for (auto* q : all) if (q != p) for (int k = 0; k < q->count && !shared; k++) shared = ToLine(m, corner(*q, k), corner(*q, k + 1)) < 8;
+    if (!shared) sides.push_back({ a, b });
+  }
+  for (size_t number_ = 0; number_ < all.size(); number_++) if (all[number_]->mine) {
+    const auto* p = all[number_];
+    const Vec m = corner(*p, 0);
+    float high = -1e9f, low = 1e9f, wx = 0, wz = 0, longest = 0;
+    std::vector<const RockSource::Polygon*> pieces;
+    for (size_t k = 0; k < all.size(); k++) if (group[k] == group[number_]) {
+      const auto* q = all[k];
+      pieces.push_back(q);
+      const float s = q->n[1] < 0 ? -1.0f : 1.0f;
+      wx += q->n[0] * s; wz += q->n[2] * s;
+      for (int i = 0; i < q->count; i++) { const Vec v = corner(*q, i); high = std::max(high, v.y); low = std::min(low, v.y); longest = std::max({ longest, Length(v - corner(*q, i + 1)), Length(v - corner(*q, 0)) }); }
+    }
+    const float angle = atan2f(wz, wx), ax = cosf(angle), az = sinf(angle);
+    // the water it falls into may be higher than its lowest corner
+    float pool = low;
+    bool lands = false;
+    for (const auto& q : from.polygons) if (q.water && !q.fall && fabsf(q.n[1]) > 0.95f) {
+      float a[2] = { 1e9f, 1e9f }, b[2] = { -1e9f, -1e9f }, y = 0;
+      for (int i = 0; i < q.count; i++) { const Vec v = corner(q, i); a[0] = std::min(a[0], v.x); a[1] = std::min(a[1], v.z); b[0] = std::max(b[0], v.x); b[1] = std::max(b[1], v.z); y = v.y; }
+      if (m.x < a[0] - 500 || m.x > b[0] + 500 || m.z < a[1] - 500 || m.z > b[1] + 500 || y < low - 60 || y > low + (high - low) * 0.6f) continue;
+      pool = std::max(pool, y);
+      lands = true;
+    }
+    // out of the water, away from the rock: the side that looks up
+    const float turn = p->n[1] < 0 ? -1.0f : 1.0f, flat = std::max(sqrtf(p->n[0] * p->n[0] + p->n[2] * p->n[2]), 0.001f), nx = p->n[0] / flat * turn, nz = p->n[2] / flat * turn;
+    const float size = std::clamp((high - pool) / 500, 0.25f, 1.6f);
+    auto put = [&](Vec v) {
+      float side = 400;
+      for (auto& s : sides) side = std::min(side, ToLine(v, s.a, s.b));
+      float ox = 0, oz = 0;
+      for (auto* q : pieces) {
+        float d = 1e9f;
+        for (int i = 0; i < q->count; i++) d = std::min(d, ToLine(v, corner(*q, i), corner(*q, i + 1)));
+        const float s = (q->n[1] < 0 ? -1.0f : 1.0f) / (1 + d * d * 0.0004f);
+        ox += q->n[0] * s; oz += q->n[2] * s;
+      }
+      const float l = std::max(sqrtf(ox * ox + oz * oz), 0.001f);
+      for (float c : { v.x, v.y, v.z, high - v.y, v.y - pool, v.x * az - v.z * ax, side, ox / l, oz / l }) out.push_back(c);
+    };
+    for (int i = 2; i < p->count; i++) {
+      const Vec a = corner(*p, 0), b = corner(*p, i - 1), c = corner(*p, i);
+      const int n = std::clamp((int)(longest / 60) + 1, 1, 20);
+      auto at = [&](int s, int t) { return a + (b - a) * ((float)s / n) + (c - a) * ((float)t / n); };
+      auto piece = [&](Vec q, Vec r, Vec s) { put(q); put(r); put(s); };
+      for (int s = 0; s < n; s++) for (int t = 0; t < n - s; t++) { piece(at(s, t), at(s + 1, t), at(s, t + 1)); if (s + t < n - 1) piece(at(s + 1, t), at(s + 1, t + 1), at(s, t + 1)); }
+      if (!lands) continue;
+      // the line where it meets the pool
+      const float y = pool + 3;
+      Vec ends[3];
+      int found = 0;
+      for (auto& e : { Side{ a, b }, Side{ b, c }, Side{ c, a } }) if ((e.a.y < y) != (e.b.y < y) && found < 3) ends[found++] = e.a + (e.b - e.a) * ((y - e.a.y) / (e.b.y - e.a.y));
+      if (found != 2) continue;
+      const float wide = Length(ends[1] - ends[0]), reach = 320 * size;
+      const Vec away{ nx * reach, 0, nz * reach };
+      const int parts = std::clamp((int)(wide / 60) + 1, 1, 40);
+      for (int k = 0; k < parts; k++) {
+        const Vec q = ends[0] + (ends[1] - ends[0]) * ((float)k / parts), r = ends[0] + (ends[1] - ends[0]) * ((float)(k + 1) / parts), mid = (q + r) * 0.5f;
+        auto foam = [&](Vec v, float far_) { for (float c : { v.x, v.y, v.z, far_, 0.0f, size, 1.0f, nx, nz }) mist.push_back(c); };
+        foam(q, 0); foam(r, 0); foam(q + away, 1); foam(r, 0); foam(r + away, 1); foam(q + away, 1);
+        if (wide < 8) continue;
+        const float seed = mid.x * 0.0137f + mid.z * 0.0191f + k * 0.37f, number = seed - floorf(seed);
+        for (int j : { 0, 1, 2, 1, 3, 2 }) for (float c : { mid.x + nx * 15, mid.y, mid.z + nz * 15, j & 1 ? 1.0f : -1.0f, j & 2 ? 1.0f : -1.0f, size, 0.0f, number, 0.0f }) mist.push_back(c);
+      }
+    }
+  }
+}
+void Scene_Rock(const RockSource& from, std::vector<RockTriangle>& out, std::vector<float>& obstacles, std::vector<float>& water, std::vector<RockFoot>& feet, std::vector<float>& falls, std::vector<float>& mist) {
   out.clear();
   obstacles.clear();
   water.clear();
   feet.clear();
   falls.clear();
+  mist.clear();
   Shapes(from, out, false, feet);
   Shapes(from, out, true, feet);
-  // Water that falls in this square. Its edge and its foot are where the highest and the lowest corner are, among those that are near
-  for (const auto& p : from.polygons) if (p.fall && p.mine) {
-    float high = -1e9f, low = 1e9f;
-    // the last number is the place across the water, for streaks that run straight down
-    const Vec m = At(from.points[p.first]);
-    // one direction for the whole of it, in steps, so that all its pieces agree
-    float wx = 0, wz = 0;
-    for (const auto& q : from.polygons) if (q.fall) { const Vec v = At(from.points[q.first]); if ((v.x - m.x) * (v.x - m.x) + (v.z - m.z) * (v.z - m.z) < 1500.0f * 1500.0f) { const float s = q.n[0] * p.n[0] + q.n[2] * p.n[2] < 0 ? -1.0f : 1.0f; wx += q.n[0] * s; wz += q.n[2] * s; } }
-    const float angle = floorf(atan2f(wz, wx) / 0.3926991f + 0.5f) * 0.3926991f, ax = cosf(angle), az = sinf(angle);
-    for (const auto& q : from.polygons) if (q.fall) for (int i = 0; i < q.count; i++) { const Vec v = At(from.points[q.first + i]); if ((v.x - m.x) * (v.x - m.x) + (v.z - m.z) * (v.z - m.z) < 900.0f * 900.0f) { high = std::max(high, v.y); low = std::min(low, v.y); } }
-    for (int i = 2; i < p.count; i++) for (int k : { 0, i - 1, i }) { const Vec v = At(from.points[p.first + k]); for (float c : { v.x, v.y, v.z, high - v.y, v.y - low, v.x * az - v.z * ax }) falls.push_back(c); }
-  }
+  Falls(from, falls, mist);
   // what must stay free
   for (const auto& p : from.polygons) {
     // ground may lie in front of a wall

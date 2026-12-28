@@ -23,7 +23,7 @@ struct RockCorner { float x, y, z, u, v; DWORD turned; };
 struct RockPiece { RockCorner c[3]; DWORD rim, room; };
 // pieces with the same picture. block: a part of the square, for how fine it is drawn
 struct RockBatch { const void* picture; int kind, block; UINT from, count; float low[3], high[3]; bool large; };
-struct RockCell { IDirect3DVertexBuffer9* pieces = nullptr, * falls = nullptr; UINT fallCount = 0; std::vector<RockBatch> batches; float low[3], high[3]; bool ready = false; };
+struct RockCell { IDirect3DVertexBuffer9* pieces = nullptr, * falls = nullptr, * mist = nullptr; UINT fallCount = 0, mistCount = 0; std::vector<RockBatch> batches; float low[3], high[3]; bool ready = false; };
 static std::unordered_map<unsigned, RockCell> g_rock;
 static unsigned g_rockWorld = 0;
 static std::unordered_map<unsigned, std::vector<RockFoot>> g_feet;
@@ -37,7 +37,7 @@ static const float kLongest = 260;
 static const int kRockCells = 10;
 
 void Rock_Drop() {
-  for (auto& c : g_rock) { Drop(c.second.pieces); Drop(c.second.falls); }
+  for (auto& c : g_rock) { Drop(c.second.pieces); Drop(c.second.falls); Drop(c.second.mist); }
   g_rock.clear();
   for (auto& p : g_patterns) { Drop(p.points); Drop(p.corners); }
   Drop(g_rockLayout);
@@ -76,12 +76,12 @@ static DWORD PackTurned(const float n[3], float light) {
 }
 
 // Building a square takes up to 40 ms. The game only copies the polygons, another thread builds, and the game takes what is ready
-struct RockJob { unsigned world, key; int x, z; RockSource from; std::vector<RockPiece> pieces; std::vector<RockBatch> batches; std::vector<RockFoot> feet; std::vector<float> falls; float low[3], high[3]; };
+struct RockJob { unsigned world, key; int x, z; RockSource from; std::vector<RockPiece> pieces; std::vector<RockBatch> batches; std::vector<RockFoot> feet; std::vector<float> falls, mist; float low[3], high[3]; };
 static void BuildRock(RockJob& cell) {
   const int cx = cell.x, cz = cell.z;
   static std::vector<RockTriangle> from, todo;
   static std::vector<float> obstacles, water;
-  Scene_Rock(cell.from, from, obstacles, water, cell.feet, cell.falls);
+  Scene_Rock(cell.from, from, obstacles, water, cell.feet, cell.falls, cell.mist);
   if (from.empty()) return;
   static std::unordered_map<unsigned long long, std::vector<float>> boxes;
   boxes.clear();
@@ -190,7 +190,8 @@ static DWORD WINAPI RockThread(void*) {
     LARGE_INTEGER a, b, second;
     QueryPerformanceFrequency(&second);
     QueryPerformanceCounter(&a);
-    BuildRock(*job);
+    // without memory the rock stays as the game has it
+    try { BuildRock(*job); } catch (const std::bad_alloc&) { job->pieces = {}; job->batches = {}; job->falls = {}; job->mist = {}; job->feet = {}; }
     job->from = {};
     QueryPerformanceCounter(&b);
     std::lock_guard<std::mutex> hold(g_lock);
@@ -203,11 +204,11 @@ bool Rock_Near(IDirect3DDevice9* device, const Place& place) {
   Watch watch("rock near");
   const unsigned world = Scene_World();
   if (!world || !MakePatterns(device)) return false;
-  if (world != g_rockWorld) { for (auto& c : g_rock) { Drop(c.second.pieces); Drop(c.second.falls); } g_rock.clear(); g_feet.clear(); g_rockWorld = world; }
+  if (world != g_rockWorld) { for (auto& c : g_rock) { Drop(c.second.pieces); Drop(c.second.falls); Drop(c.second.mist); } g_rock.clear(); g_feet.clear(); g_rockWorld = world; }
   const int cx = (int)floorf(place.world[0][3] / kCell), cz = (int)floorf(place.world[2][3] / kCell);
   for (auto it = g_rock.begin(); it != g_rock.end();) {
     const int x = (int)(it->first >> 16) - 32768, z = (int)(it->first & 0xFFFF) - 32768;
-    if (std::max(abs(x - cx), abs(z - cz)) > kRockCells + 1) { Drop(it->second.pieces); Drop(it->second.falls); g_feet.erase(it->first); it = g_rock.erase(it); } else ++it;
+    if (std::max(abs(x - cx), abs(z - cz)) > kRockCells + 1) { Drop(it->second.pieces); Drop(it->second.falls); Drop(it->second.mist); g_feet.erase(it->first); it = g_rock.erase(it); } else ++it;
   }
   static HANDLE thread = CreateThread(nullptr, 0, RockThread, nullptr, 0, nullptr);
   if (!thread) return false;
@@ -220,11 +221,16 @@ bool Rock_Near(IDirect3DDevice9* device, const Place& place) {
     if (job->world != world || cell == g_rock.end()) continue;
     if (!job->falls.empty()) {
       RockCell& w = cell->second;
-      const UINT size = (UINT)(job->falls.size() * sizeof(float));
-      void* into = nullptr;
-      Drop(w.falls);
-      if (SUCCEEDED(device->CreateVertexBuffer(size, D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT, &w.falls, nullptr)) && SUCCEEDED(w.falls->Lock(0, size, &into, 0))) { memcpy(into, job->falls.data(), size); w.falls->Unlock(); w.fallCount = (UINT)job->falls.size() / 18; }
-      else Drop(w.falls);
+      auto fill = [&](const std::vector<float>& from, IDirect3DVertexBuffer9*& to, UINT& count) {
+        const UINT size = (UINT)(from.size() * sizeof(float));
+        void* into = nullptr;
+        Drop(to);
+        if (from.empty()) return;
+        if (SUCCEEDED(device->CreateVertexBuffer(size, D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT, &to, nullptr)) && SUCCEEDED(to->Lock(0, size, &into, 0))) { memcpy(into, from.data(), size); to->Unlock(); count = (UINT)from.size() / 27; }
+        else Drop(to);
+      };
+      fill(job->falls, w.falls, w.fallCount);
+      fill(job->mist, w.mist, w.mistCount);
     }
     if (job->pieces.empty()) continue;
     // only near squares have grass and stones, and a square that is new gets its feet from here
@@ -242,7 +248,7 @@ bool Rock_Near(IDirect3DDevice9* device, const Place& place) {
   size_t waiting = 0;
   { std::lock_guard<std::mutex> hold(g_lock); waiting = g_todo.size(); }
   // new squares, the nearest first. One in each picture
-  if (waiting < 3) for (int ring = 0; ring <= kRockCells; ring++) for (int x = cx - ring; x <= cx + ring; x++) for (int z = cz - ring; z <= cz + ring; z++) {
+  if (waiting < 3 && !Memory_Tight()) for (int ring = 0; ring <= kRockCells; ring++) for (int x = cx - ring; x <= cx + ring; x++) for (int z = cz - ring; z <= cz + ring; z++) {
     if (std::max(abs(x - cx), abs(z - cz)) != ring) continue;
     const unsigned key = (unsigned)(x + 32768) << 16 | (unsigned)(z + 32768) & 0xFFFF;
     RockCell& c = g_rock[key];
@@ -378,11 +384,11 @@ void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPi
 }
 
 bool Falls_Any() { for (auto& c : g_rock) if (c.second.falls) return true; return false; }
-void Falls_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, IDirect3DTexture9* noise, const View& eye, const Place& place, int height) {
+void Falls_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, IDirect3DTexture9* noise, const View& eye, const Place& place, int height, bool mist) {
   static IDirect3DVertexDeclaration9* layout = nullptr;
   static IDirect3DDevice9* owner = nullptr;
   if (owner != device) { layout = nullptr; owner = device; }
-  const D3DVERTEXELEMENT9 elements[] = { { 0, 0, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_POSITION, 0 }, { 0, 12, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_TEXCOORD, 0 }, D3DDECL_END() };
+  const D3DVERTEXELEMENT9 elements[] = { { 0, 0, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_POSITION, 0 }, { 0, 12, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_TEXCOORD, 0 }, { 0, 24, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_TEXCOORD, 1 }, D3DDECL_END() };
   if (!layout && FAILED(device->CreateVertexDeclaration(elements, &layout))) return;
   device->SetVertexDeclaration(layout);
   device->SetVertexShader(vs);
@@ -401,9 +407,9 @@ void Falls_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DP
   device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
   device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
   // the light of the shaders lies on the water and not on the rock behind it
-  for (auto& c : g_rock) if (c.second.falls) {
-    device->SetStreamSource(0, c.second.falls, 0, 24);
-    device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, c.second.fallCount);
+  for (auto& c : g_rock) if (IDirect3DVertexBuffer9* from = mist ? c.second.mist : c.second.falls) {
+    device->SetStreamSource(0, from, 0, 36);
+    device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, mist ? c.second.mistCount : c.second.fallCount);
   }
   device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
 }

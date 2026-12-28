@@ -48,18 +48,29 @@ static IDirect3DSurface9* g_manySamples = nullptr;
 static bool IsOurDepth(IDirect3DSurface9* s) { return s && s == (g_manySamples ? g_manySamples : g_depthSurface); }
 static IDirect3DVertexShader9* g_vs = nullptr;
 // the others besides VS
-static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock", "VS_Plant", "VS_WorldLeaf", "VS_Wall", "VS_Fall" };
-enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, VS_ROCK, VS_PLANT, VS_WORLDLEAF, VS_WALL, VS_FALL, MORE_VS };
+static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock", "VS_Plant", "VS_WorldLeaf", "VS_Wall", "VS_Fall", "VS_Mist" };
+enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, VS_ROCK, VS_PLANT, VS_WORLDLEAF, VS_WALL, VS_FALL, VS_MIST, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Fall", "PS_Wall" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, FALL, WALL, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Fall", "PS_Wall", "PS_Around", "PS_Mist" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, FALL, WALL, AROUND, MIST, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
 
+// Other plugins draw small things in the middle of our picture and clear the depth for them: Hedin's Quick Loot does it for the items that were
+// just taken. Then everything seemed to be endlessly far away, and lay behind haze until the message was gone. So the depth of the world is
+// kept before that. watch: from our first look at it to the last one. elsewhere: what is drawn now has the depth buffer of the game itself
+static bool g_watchDepth = false, g_depthKept = false, g_elsewhere = false;
+typedef HRESULT(WINAPI* ClearFn)(IDirect3DDevice9*, DWORD, const D3DRECT*, DWORD, D3DCOLOR, float, DWORD);
+static ClearFn Hook_Clear = nullptr;
+static void KeepDepth();
+static HRESULT WINAPI Clear_h(IDirect3DDevice9* device, DWORD count, const D3DRECT* rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil) {
+  if (g_watchDepth && device == g_device && (flags & D3DCLEAR_ZBUFFER)) KeepDepth();
+  return Hook_Clear(device, count, rects, flags, color, z, stencil);
+}
 typedef HRESULT(WINAPI* SetDepthFn)(IDirect3DDevice9*, IDirect3DSurface9*);
 static SetDepthFn Hook_SetDepth = nullptr;
-static HRESULT WINAPI SetDepth_h(IDirect3DDevice9* device, IDirect3DSurface9* s) { return Hook_SetDepth(device, s && s == g_gameDepth && g_depthSurface ? g_depthSurface : s); }
+static HRESULT WINAPI SetDepth_h(IDirect3DDevice9* device, IDirect3DSurface9* s) { return Hook_SetDepth(device, s && s == g_gameDepth && g_depthSurface && !g_elsewhere ? g_depthSurface : s); }
 
 // the game draws water without a trace in the depth map. While this is on, it leaves one
 typedef HRESULT(WINAPI* SetStateFn)(IDirect3DDevice9*, D3DRENDERSTATETYPE, DWORD);
@@ -124,7 +135,7 @@ static int g_turn = 0;
 // source: the texture of the game itself, held as long as its heights are, or its address could belong to something else
 struct Heights { IDirect3DTexture9* source = nullptr, * texture = nullptr; UINT width = 0, height = 0; D3DFORMAT format = D3DFMT_UNKNOWN; unsigned seen = 0; bool useless = false; };
 static std::unordered_map<IDirect3DTexture9*, Heights> g_heights;
-static std::vector<IDirect3DTexture9*> g_wanted;
+static std::vector<IDirect3DTexture9*> g_asked;
 static unsigned g_picture = 0;
 // DXVK takes a new pixel shader together with the fixed way for the vertices. Real Direct3D 9 does not
 static bool g_fastRelief = false;
@@ -159,8 +170,8 @@ static void DropHeights() {
   g_pictures.clear();
   for (auto& h : g_heights) { Drop(h.second.texture); Drop(h.second.source); }
   g_heights.clear();
-  for (auto*& t : g_wanted) Drop(t);
-  g_wanted.clear();
+  for (auto*& t : g_asked) Drop(t);
+  g_asked.clear();
 }
 
 typedef HRESULT(WINAPI* DrawFn)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT);
@@ -391,10 +402,10 @@ static bool ReliefOn() {
     if (!h.source) { texture->AddRef(); h.source = texture; }
     if (g_pictureNow) g_pictures[g_pictureNow] = texture;
     if (!h.texture || h.width != d.Width || h.height != d.Height || h.format != d.Format) {
-      if (!h.useless && g_wanted.size() < 64) {
+      if (!h.useless && g_asked.size() < 64) {
         bool waits = false;
-        for (auto* t : g_wanted) waits |= t == texture;
-        if (!waits) { texture->AddRef(); g_wanted.push_back(texture); }
+        for (auto* t : g_asked) waits |= t == texture;
+        if (!waits) { texture->AddRef(); g_asked.push_back(texture); }
       }
     }
     else if (g_covered) h.seen = g_picture;
@@ -502,6 +513,7 @@ static HRESULT WINAPI SetMaterial_h(IDirect3DDevice9* device, const D3DMATERIAL9
   return Hook_SetMaterial(device, &m);
 }
 
+static IDirect3DTexture9* g_around[2] = {};
 static void DropTextures() {
   if (g_depthSurface && g_device) {
     IDirect3DSurface9* now = nullptr;
@@ -509,11 +521,12 @@ static void DropTextures() {
     if (now == g_depthSurface) Hook_SetDepth(g_device, g_gameDepth);
     Drop(now);
   }
+  g_watchDepth = g_depthKept = g_elsewhere = false;
   Drop(g_depthSurface);
   Drop(g_depth);
   Drop(g_gameDepth);
   Drop(g_manySamples);
-  for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_noise, &g_air, &g_fire[0], &g_fire[1], &g_meter[0], &g_meter[1], &g_steady[0], &g_steady[1], &g_detail[0], &g_detail[1], &g_detail[2], &g_detail[3] }) Drop(*t);
+  for (auto t : { &g_around[0], &g_around[1], &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_noise, &g_air, &g_fire[0], &g_fire[1], &g_meter[0], &g_meter[1], &g_steady[0], &g_steady[1], &g_detail[0], &g_detail[1], &g_detail[2], &g_detail[3] }) Drop(*t);
   g_size = {};
   DropHeights();
   Shadow_Drop();
@@ -524,6 +537,8 @@ static void DropTextures() {
   g_sunMap = g_sunMapFar = nullptr;
   Profile_Drop();
 }
+
+void Post_Free() { if (!g_is11) DropTextures(); }
 
 typedef HRESULT(WINAPI* SceneFn)(IDirect3DDevice9*);
 typedef HRESULT(WINAPI* ResetFn)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
@@ -568,6 +583,7 @@ static void FindDevice() {
     Hook_Reset = hook(f[16], &Reset_h);
     Hook_BeginScene = hook(f[41], &BeginScene_h);
     Hook_SetDepth = hook(f[39], &SetDepth_h);
+    Hook_Clear = hook(f[43], &Clear_h);
     Hook_SetState = hook(f[57], &SetState_h);
     Hook_SetTransform = hook(f[44], &SetTransform_h);
     Hook_Draw = hook(f[81], &Draw_h);
@@ -760,6 +776,25 @@ IDirect3DTexture9* Painted(IDirect3DDevice9* device, const char* name) {
   return texture;
 }
 
+// Which way the depth goes. The renderer may turn it around, and then "nearer" is a greater number. How the game's own things are compared
+// tells it. x: the depth map is turned around, y: our corners have to be as well (not if the viewport does it)
+static float g_reverse[4] = {};
+static void SeeDepth() {
+  DWORD compare = 0;
+  D3DVIEWPORT9 view{};
+  g_device->GetRenderState(D3DRS_ZFUNC, &compare);
+  g_device->GetViewport(&view);
+  // anything else (always, equal) says nothing: it stays as it was
+  if (compare == D3DCMP_GREATER || compare == D3DCMP_GREATEREQUAL) g_reverse[0] = 1;
+  else if (compare == D3DCMP_LESS || compare == D3DCMP_LESSEQUAL) g_reverse[0] = 0;
+  g_reverse[1] = g_reverse[0] > 0 && view.MinZ <= view.MaxZ ? 1.0f : 0.0f;
+  static int told = -1;
+  const int now = (int)g_reverse[0] * 2 + (int)g_reverse[1];
+  if (told != now) { told = now; Log("depth: %s (compare %lu, viewport %.0f to %.0f)", g_reverse[0] > 0 ? "turned around, near is 1" : "near is 0", compare, view.MinZ, view.MaxZ); }
+  g_device->SetPixelShaderConstantF(86, g_reverse, 1);
+  g_device->SetVertexShaderConstantF(86, g_reverse, 1);
+}
+
 // draws "from" through a shader over the whole of "to"
 static void Pass(IDirect3DPixelShader9* shader, IDirect3DTexture9* from, IDirect3DSurface9* to, float stepX, float stepY) {
   D3DSURFACE_DESC in{}, out{};
@@ -778,16 +813,56 @@ static void Pass(IDirect3DPixelShader9* shader, IDirect3DTexture9* from, IDirect
   g_device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(quad[0]));
 }
 
+// an old trick of ATI that DXVK knows as well: this value resolves the depth map in use into the texture in slot 0
+static void ResolveDepth() {
+  g_device->SetTexture(0, g_depth);
+  Hook_SetState(g_device, D3DRS_POINTSIZE, 0x7FA05000);
+  g_device->SetTexture(0, nullptr);
+}
+static void KeepDepth() {
+  // the second item in the same picture: what is there now is only the first one
+  if (g_depthKept) { g_watchDepth = false; return; }
+  IDirect3DSurface9* now = nullptr;
+  g_device->GetDepthStencilSurface(&now);
+  // shadow maps have a depth of their own
+  if (IsOurDepth(now)) {
+    g_watchDepth = false;
+    g_depthKept = true;
+    if (g_manySamples) {
+      IDirect3DBaseTexture9* picture = nullptr;
+      DWORD size = 0;
+      g_device->GetRenderState(D3DRS_POINTSIZE, &size);
+      g_device->GetTexture(0, &picture);
+      ResolveDepth();
+      // or whoever puts all states back later would resolve once more, into whatever is there then
+      Hook_SetState(g_device, D3DRS_POINTSIZE, size);
+      g_device->SetTexture(0, picture);
+      Drop(picture);
+    }
+    // ours stays as it is, and the rest of this picture gets the one that the game made
+    else { g_elsewhere = true; Hook_SetDepth(g_device, g_gameDepth); }
+    static bool told = false;
+    if (!told) { told = true; Log("depth: something else clears it in the middle of the picture, it is kept"); }
+  }
+  Drop(now);
+}
+// a new picture
+static void DepthAgain() {
+  g_watchDepth = g_depthKept = false;
+  if (!g_elsewhere) return;
+  g_elsewhere = false;
+  IDirect3DSurface9* now = nullptr;
+  g_device->GetDepthStencilSurface(&now);
+  if (now && now == g_gameDepth && g_depthSurface) Hook_SetDepth(g_device, g_depthSurface);
+  Drop(now);
+}
+
 // from the next picture on the game draws its depth into a texture. The first picture has none yet
 static bool HaveDepth(IDirect3DSurface9* depth, const D3DSURFACE_DESC& picture) {
   if (g_noDepth || !depth) return false;
+  if (g_depthKept && g_depth) return true;
   if (IsOurDepth(depth)) {
-    if (g_manySamples) {
-      // an old trick of ATI that DXVK knows as well: this value resolves the depth map in use into the texture in slot 0
-      g_device->SetTexture(0, g_depth);
-      Hook_SetState(g_device, D3DRS_POINTSIZE, 0x7FA05000);
-      g_device->SetTexture(0, nullptr);
-    }
+    if (g_manySamples) ResolveDepth();
     return true;
   }
   D3DSURFACE_DESC d{};
@@ -828,6 +903,7 @@ struct Session {
     if (FAILED(copied)) { Fail("StretchRect", copied); return; }
     ready = true;
     began = SUCCEEDED(Hook_BeginScene(g_device));
+    SeeDepth();
     g_device->SetDepthStencilSurface(nullptr);
     const DWORD states[][2] = { { D3DRS_ZENABLE, FALSE }, { D3DRS_ZWRITEENABLE, FALSE }, { D3DRS_ALPHABLENDENABLE, FALSE }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE },
       { D3DRS_CULLMODE, D3DCULL_NONE }, { D3DRS_FOGENABLE, FALSE }, { D3DRS_SCISSORTESTENABLE, FALSE }, { D3DRS_FILLMODE, D3DFILL_SOLID }, { D3DRS_SRGBWRITEENABLE, FALSE }, { D3DRS_CLIPPLANEENABLE, 0 },
@@ -879,17 +955,17 @@ static void MakeHeights() {
   Watch watch("heights");
   g_picture++;
   static size_t turn = 0;
-  if (g_picture % 12 == 0 && g_wanted.empty() && !g_heights.empty()) {
+  if (g_picture % 12 == 0 && g_asked.empty() && !g_heights.empty()) {
     // once more for one of them, and away with what has not been seen for long
     auto it = g_heights.begin();
     std::advance(it, turn++ % g_heights.size());
     if (g_picture - it->second.seen > 1800) { Drop(it->second.texture); Drop(it->second.source); g_heights.erase(it); }
-    else if (it->second.texture && it->second.seen + 1 >= g_picture) { it->first->AddRef(); g_wanted.push_back(it->first); }
+    else if (it->second.texture && it->second.seen + 1 >= g_picture) { it->first->AddRef(); g_asked.push_back(it->first); }
   }
   // few in each picture, or a new place makes the game stutter
-  for (int n = 0; n < 2 && !g_wanted.empty(); n++) {
-    IDirect3DTexture9* from = g_wanted.back();
-    g_wanted.pop_back();
+  for (int n = 0; n < 2 && !g_asked.empty(); n++) {
+    IDirect3DTexture9* from = g_asked.back();
+    g_asked.pop_back();
     D3DSURFACE_DESC d{};
     from->GetLevelDesc(0, &d);
     Heights& h = g_heights[from];
@@ -918,6 +994,11 @@ static bool Ready() {
 }
 
 static float g_shore[4] = { -1e6f, -1e6f, 0, 0 };
+// What stands around the camera, in all directions, remembered from earlier pictures: a mirror needs what is beside the screen as well
+
+static int g_aroundNow = 0;
+static unsigned g_aroundAt = 0, g_aroundWorld = 0;
+static float g_aroundCenter[4] = {}, g_aroundLight = 0;
 static Lamps g_waterLamps{};
 static float g_sunNumbers[7][4] = {};
 static float g_inside[4] = {};
@@ -941,7 +1022,8 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
   const bool rock = ours && g_fastRelief && g_noise && g_set.rocks > 0 && Rock_Near(g_device, place);
   if ((!grass && !litter && !rock) || FAILED(g_device->CreateStateBlock(D3DSBT_ALL, &before))) return;
   const bool began = SUCCEEDED(Hook_BeginScene(g_device));
-  const DWORD states[][2] = { { D3DRS_ZENABLE, TRUE }, { D3DRS_ZWRITEENABLE, TRUE }, { D3DRS_ZFUNC, D3DCMP_LESSEQUAL }, { D3DRS_ALPHABLENDENABLE, FALSE }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE },
+  SeeDepth();
+  const DWORD states[][2] = { { D3DRS_ZENABLE, TRUE }, { D3DRS_ZWRITEENABLE, TRUE }, { D3DRS_ZFUNC, (DWORD)(g_reverse[0] > 0 ? D3DCMP_GREATEREQUAL : D3DCMP_LESSEQUAL) }, { D3DRS_ALPHABLENDENABLE, FALSE }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE },
     { D3DRS_CULLMODE, D3DCULL_NONE }, { D3DRS_FOGENABLE, FALSE }, { D3DRS_SCISSORTESTENABLE, FALSE }, { D3DRS_FILLMODE, D3DFILL_SOLID }, { D3DRS_SRGBWRITEENABLE, FALSE }, { D3DRS_CLIPPLANEENABLE, 0 }, { D3DRS_COLORWRITEENABLE, 7 } };
   for (auto& s : states) g_device->SetRenderState((D3DRENDERSTATETYPE)s[0], s[1]);
   g_device->SetPixelShaderConstantF(3, &eye.nearest, 1);
@@ -963,7 +1045,7 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
   }
   g_device->SetTexture(D3DVERTEXTEXTURESAMPLER0, g_noise);
   if (grass) Grass_Draw(g_device, g_moreVs[VS_GRASS], g_ps[GRASS], eye, place, std::min(g_set.grass, 1.6f) * place.rain[3]);
-  if (rock && Falls_Any()) { D3DVIEWPORT9 view{}; g_device->GetViewport(&view); Falls_Draw(g_device, g_moreVs[VS_FALL], g_ps[FALL], g_noise, eye, place, (int)view.Height); }
+  if (rock && Falls_Any()) { D3DVIEWPORT9 view{}; g_device->GetViewport(&view); Falls_Draw(g_device, g_moreVs[VS_FALL], g_ps[FALL], g_noise, eye, place, (int)view.Height, false); }
   if (began) g_device->EndScene();
   before->Apply();
   Drop(before);
@@ -977,6 +1059,7 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   Profile_Mark("grass");
   Session s(eye, sun, place);
   if (!s.ready || !s.deep) return;
+  g_watchDepth = true;
   Profile_Mark("session");
   MakeHeights();
   Profile_Mark("heights");
@@ -991,6 +1074,7 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
     memcpy(numbers[0], maps.near_, 48);
     memcpy(numbers[3], maps.far_, 48);
     numbers[6][0] = std::min(strong, 1.3f);
+    g_device->SetPixelShaderConstantF(87, maps.people_, 1);
     int slot = 6;
     for (auto* map : { maps.nearMap, maps.farMap, maps.people }) {
       g_device->SetTexture(slot, map);
@@ -1057,10 +1141,12 @@ void Post_Shore(float sea, float lake) {
 #if defined(__G1)
   // the magic barrier
   g_shore[2] = 1;
+  g_shore[3] = g_set.valley ? 1.0f : 0.0f;
 #endif
 }
 void Post_Begin() {
   if (g_is11) return;
+  if (g_device) DepthAgain();
   Profile_Start(g_device);
   g_steadyOn = g_set.steady > 0 && !g_broken && g_device && g_vs && g_depthSurface && Hook_SetTransform && g_size.Width;
   g_moving = g_steadyOn;
@@ -1093,10 +1179,78 @@ void Post_End() {
   if (g_havePlain) { const D3DMATRIX m = g_plain; Hook_SetTransform(g_device, D3DTS_PROJECTION, &m); }
 }
 
-bool Post_HasClouds() { return g_set.shader && g_set.clouds > 0 && !g_is11 && !g_broken && g_depthSurface && g_vs; }
+bool Post_HasClouds() { return !g_set.valley && g_set.shader && g_set.clouds > 0 && !g_is11 && !g_broken && g_depthSurface && g_vs; }
+// the sky of the valley keeps its own clouds, but not those that come with rain: they are one flat sheet, like water above the head
+bool Post_HasStorm() { return g_set.valley && g_set.shader && g_set.clouds > 0 && !g_is11 && !g_broken && g_depthSurface && g_vs; }
 
 // ================================================================ water
-bool Post_WaterBegin(const View& eye) {
+// inside of a session, before water is drawn
+static void LookAround(const Place& place) {
+  if (g_aroundAt == g_picture && g_around[0]) return;
+  const float at[3] = { place.world[0][3], place.world[1][3], place.world[2][3] }, light = place.above[0] + place.above[1] + place.above[2] + 0.05f;
+  if (!g_around[0]) {
+    for (auto& t : g_around) if (FAILED(g_device->CreateTexture(1024, 384, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &t, nullptr))) { Drop(g_around[0]); Drop(g_around[1]); return; }
+    g_aroundCenter[3] = 0;
+  }
+  float way = 0;
+  for (int i = 0; i < 3; i++) way += (at[i] - g_aroundCenter[i]) * (at[i] - g_aroundCenter[i]);
+  // another place, another world or another time of the day: nothing of it is true any more
+  if (g_aroundWorld != Scene_Known() || way > 2500.0f * 2500.0f || light > g_aroundLight * 1.4f || light < g_aroundLight / 1.4f) { g_aroundCenter[3] = 0; g_aroundLight = light; g_aroundWorld = Scene_Known(); }
+  g_aroundLight += (light - g_aroundLight) * 0.004f;
+  g_aroundAt = g_picture;
+  float centers[2][4];
+  memcpy(centers[1], g_aroundCenter, 16);
+  if (way > 60.0f * 60.0f || g_aroundCenter[3] == 0) memcpy(g_aroundCenter, at, 12);
+  memcpy(centers[0], g_aroundCenter, 16);
+  centers[0][3] = 1;
+  g_device->SetPixelShaderConstantF(72, centers[0], 2);
+  g_device->SetTexture(2, g_depth);
+  g_device->SetTexture(3, g_around[g_aroundNow]);
+  g_device->SetSamplerState(3, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
+  for (auto f : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(3, f, D3DTEXF_POINT);
+  PassTo(AROUND, g_copy, g_around[1 - g_aroundNow]);
+  g_aroundNow = 1 - g_aroundNow;
+  g_aroundCenter[3] = 1;
+}
+// water is near, but not on the screen: when the player turns to it, the mirror has to know what was here
+void Post_LookAround(const View& eye, const Place& place) {
+  if (g_set.water <= 0 || Post_ShowShade() || g_is11 || !Ready() || !g_depthSurface || (g_aroundAt == g_picture && g_around[0])) return;
+  IDirect3DSurface9* depth = nullptr;
+  g_device->GetDepthStencilSurface(&depth);
+  const bool ours = IsOurDepth(depth);
+  Drop(depth);
+  if (!ours) return;
+  Session s(eye, Sun{}, place);
+  if (s.ready && s.deep) LookAround(place);
+  Profile_Mark("look around");
+}
+// foam and spray where water lands, over the water
+void Post_Mist(const View& eye, const Place& place) {
+  if (g_set.water <= 0 || !g_noise || g_set.rocks <= 0 || Post_ShowShade() || g_is11 || !Ready() || !g_depthSurface || !Falls_Any()) return;
+  IDirect3DSurface9* depth = nullptr;
+  g_device->GetDepthStencilSurface(&depth);
+  const bool ours = IsOurDepth(depth);
+  Drop(depth);
+  IDirect3DStateBlock9* before = nullptr;
+  if (!ours || FAILED(g_device->CreateStateBlock(D3DSBT_ALL, &before))) return;
+  const bool began = SUCCEEDED(Hook_BeginScene(g_device));
+  SeeDepth();
+  const DWORD states[][2] = { { D3DRS_ZENABLE, TRUE }, { D3DRS_ZWRITEENABLE, FALSE }, { D3DRS_ZFUNC, (DWORD)(g_reverse[0] > 0 ? D3DCMP_GREATEREQUAL : D3DCMP_LESSEQUAL) }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE },
+    { D3DRS_CULLMODE, D3DCULL_NONE }, { D3DRS_FOGENABLE, FALSE }, { D3DRS_SCISSORTESTENABLE, FALSE }, { D3DRS_FILLMODE, D3DFILL_SOLID }, { D3DRS_SRGBWRITEENABLE, FALSE }, { D3DRS_CLIPPLANEENABLE, 0 }, { D3DRS_COLORWRITEENABLE, 7 } };
+  for (auto& s : states) g_device->SetRenderState((D3DRENDERSTATETYPE)s[0], s[1]);
+  g_device->SetPixelShaderConstantF(3, &eye.nearest, 1);
+  g_device->SetPixelShaderConstantF(33, place.world[0], 8);
+  SetFrame();
+  D3DVIEWPORT9 view{};
+  g_device->GetViewport(&view);
+  Falls_Draw(g_device, g_moreVs[VS_MIST], g_ps[MIST], g_noise, eye, place, (int)view.Height, true);
+  if (began) g_device->EndScene();
+  before->Apply();
+  Drop(before);
+  Profile_Mark("mist");
+}
+
+bool Post_WaterBegin(const View& eye, const Place& place) {
   if (g_set.water <= 0 || Post_ShowShade() || g_is11 || !Ready() || !g_depthSurface || !g_ground) return false;
   IDirect3DSurface9* depth = nullptr;
   g_device->GetDepthStencilSurface(&depth);
@@ -1105,7 +1259,7 @@ bool Post_WaterBegin(const View& eye) {
   if (!ours) return false;
   {
     // the picture and the distances without water
-    Session s(eye, Sun{}, Place{});
+    Session s(eye, Sun{}, place);
     if (!s.ready || !s.deep) return false;
     IDirect3DSurface9* to = nullptr;
     g_bottom->GetSurfaceLevel(0, &to);
@@ -1113,6 +1267,7 @@ bool Post_WaterBegin(const View& eye) {
     Drop(to);
     g_device->SetTexture(2, g_depth);
     PassTo(GROUND, g_copy, g_ground);
+    LookAround(place);
   }
   Profile_Mark("water copy");
   g_device->GetRenderState(D3DRS_ZWRITEENABLE, &g_wantedWrite);
@@ -1126,6 +1281,7 @@ void Post_WaterEnd(const View& eye, const Sun& sun, const Place& place) {
   Hook_SetState(g_device, D3DRS_ZWRITEENABLE, g_wantedWrite);
   Session s(eye, sun, place);
   if (!s.ready || !s.deep) return;
+  g_watchDepth = true;
   g_device->SetTexture(2, g_depth);
   g_device->SetTexture(4, g_ground);
   g_device->SetTexture(5, g_bottom);
@@ -1137,6 +1293,11 @@ void Post_WaterEnd(const View& eye, const Sun& sun, const Place& place) {
   for (int i = 0; i < 8; i++) feet[i][3] = feet[i][3] > 0 ? 0.12f + 0.88f * speed[i] : 0;
   g_device->SetPixelShaderConstantF(76, feet[0], 8);
   BindNoise();
+  if (g_around[0]) {
+    g_device->SetPixelShaderConstantF(72, g_aroundCenter, 1);
+    g_device->SetTexture(3, g_around[g_aroundNow]);
+    g_device->SetSamplerState(3, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
+  }
   s.Finish(WATER, g_copy);
   Profile_Mark("water");
 }
@@ -1153,6 +1314,7 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
   Session s(eye, seen, place);
   if (!s.ready) return;
   if (!s.deep && (seen.rays > 0 || place.weather[2] > 0)) return;
+  g_watchDepth = false;
   if (s.deep) g_device->SetTexture(2, g_depth);
   Profile_Mark("late session");
   IDirect3DTexture9* picture = g_copy;

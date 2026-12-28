@@ -116,7 +116,8 @@ static DWORD WINAPI GrassThread(void*) {
   for (;;) {
     std::unique_ptr<GrassJob> job;
     { std::unique_lock<std::mutex> hold(g_lock); g_more.wait(hold, [] { return !g_todo.empty(); }); job = std::move(g_todo.front()); g_todo.pop_front(); }
-    Grow(*job);
+    // without memory there is no grass here
+    try { Grow(*job); } catch (const std::bad_alloc&) { job->corners = {}; job->tufts = job->far_ = 0; }
     std::lock_guard<std::mutex> hold(g_lock);
     g_done.push_back(std::move(job));
   }
@@ -177,7 +178,7 @@ bool Grass_Near(IDirect3DDevice9* device, const Place& place) {
     if (std::max(abs(x - cx), abs(z - cz)) != ring) continue;
     Field& f = g_fields[(unsigned)(x + 32768) << 16 | (unsigned)(z + 32768) & 0xFFFF];
     // one new field in each picture
-    if (!f.ready && !made) made = Plant(f, x, z);
+    if (!f.ready && !made && !Memory_Tight()) made = Plant(f, x, z);
     any |= f.buffer != nullptr;
   }
   return any;
@@ -208,6 +209,7 @@ void Grass_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DP
   Scene_Items(at, feet + 8);
   device->SetVertexShaderConstantF(100, feet[0], 24);
   Scene_Light(light[0], light[1]);
+  light[0][3] = At(24, 0) / 100.0f;
   device->SetVertexShaderConstantF(124, light[0], 2);
   device->SetTexture(0, g_picture);
   device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_ANISOTROPIC);

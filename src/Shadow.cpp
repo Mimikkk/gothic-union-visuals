@@ -27,6 +27,8 @@ static Map g_near, g_far, g_people;
 static IDirect3DSurface9* g_noColor = nullptr;
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static bool g_failed = false;
+// where the near map was when the people of this picture were drawn into theirs
+static float g_peopleAt[3] = {};
 static const float kNear = 1700, kFar = 8500, kDeep = 16000;
 
 void Shadow_Drop() {
@@ -102,7 +104,9 @@ static void DrawMap(IDirect3DDevice9* device, Map& m, float range, const std::ve
   device->SetVertexShaderConstantF(54, m.rows[0], 3);
   const float one[3][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
   device->SetVertexShaderConstantF(50, one[0], 3);
+
   auto draw = [&](Model& model) {
+
     if (!model.buffer) return;
     device->SetStreamSource(0, model.buffer, 0, sizeof(ScenePoint));
     device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, model.triangles);
@@ -208,6 +212,8 @@ bool Shadow_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3D
   out.nearMap = g_near.depth;
   out.farMap = g_far.depth;
   out.people = g_people.depth;
+  for (int i = 0; i < 3; i++) out.people_[i] = g_peopleAt[i] - g_near.rows[i][3];
+  out.people_[3] = 0;
   return g_near.ready && g_far.ready;
 }
 
@@ -215,17 +221,19 @@ bool Shadow_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3D
 static IDirect3DSurface9* g_oldTarget = nullptr, * g_oldDepth = nullptr;
 static D3DVIEWPORT9 g_oldView{};
 static D3DMATRIX g_oldProjection{};
-static DWORD g_oldStates[6] = {};
-static const D3DRENDERSTATETYPE kStates[6] = { D3DRS_COLORWRITEENABLE, D3DRS_ZWRITEENABLE, D3DRS_ZENABLE, D3DRS_ALPHABLENDENABLE, D3DRS_ALPHATESTENABLE, D3DRS_CULLMODE };
+// our maps always have near = 0, also when the renderer turns the depth of the game around
+static DWORD g_oldStates[7] = {};
+static const D3DRENDERSTATETYPE kStates[7] = { D3DRS_COLORWRITEENABLE, D3DRS_ZWRITEENABLE, D3DRS_ZENABLE, D3DRS_ALPHABLENDENABLE, D3DRS_ALPHATESTENABLE, D3DRS_CULLMODE, D3DRS_ZFUNC };
 
 bool Shadow_PersonBegin(IDirect3DDevice9* device, const Place& place) {
   if (!g_near.ready || !g_people.surface || !g_noColor) return false;
+  for (int i = 0; i < 3; i++) g_peopleAt[i] = g_near.rows[i][3];
   device->GetRenderTarget(0, &g_oldTarget);
   device->GetDepthStencilSurface(&g_oldDepth);
   device->GetViewport(&g_oldView);
   device->GetTransform(D3DTS_PROJECTION, &g_oldProjection);
-  const DWORD wanted[6] = { 0, TRUE, D3DZB_TRUE, FALSE, FALSE, D3DCULL_NONE };
-  for (int i = 0; i < 6; i++) { device->GetRenderState(kStates[i], &g_oldStates[i]); device->SetRenderState(kStates[i], wanted[i]); }
+  const DWORD wanted[7] = { 0, TRUE, D3DZB_TRUE, FALSE, FALSE, D3DCULL_NONE, D3DCMP_LESSEQUAL };
+  for (int i = 0; i < 7; i++) { device->GetRenderState(kStates[i], &g_oldStates[i]); device->SetRenderState(kStates[i], wanted[i]); }
   device->SetRenderTarget(0, g_noColor);
   device->SetDepthStencilSurface(g_people.surface);
   const D3DVIEWPORT9 view = { 0, 0, (DWORD)g_people.size, (DWORD)g_people.size, 0, 1 };
@@ -247,7 +255,7 @@ void Shadow_PersonEnd(IDirect3DDevice9* device) {
   device->SetRenderTarget(0, g_oldTarget);
   device->SetDepthStencilSurface(g_oldDepth);
   device->SetViewport(&g_oldView);
-  for (int i = 0; i < 6; i++) device->SetRenderState(kStates[i], g_oldStates[i]);
+  for (int i = 0; i < 7; i++) device->SetRenderState(kStates[i], g_oldStates[i]);
   Drop(g_oldTarget);
   Drop(g_oldDepth);
 }
