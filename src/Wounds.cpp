@@ -409,6 +409,7 @@ const std::vector<PieceNow>& Wounds_Pieces() {
 }
 
 // A picture of the game as it lies in its files: a head of nine numbers, then the smallest size first
+std::string Game_PictureName(const void* picture) { const zSTRING s = ((zCTexture*)picture)->GetObjectName(); return s.ToChar() ? s.ToChar() : ""; }
 bool Game_Picture(const char* name, std::vector<unsigned char>& all) {
   all.clear();
   if (!zoptions || !zfactory) return false;
@@ -965,6 +966,7 @@ int Wounds_Begin(zCVob* vob, const Place& place, float (*out)[4], bool* dry, flo
   cutOff();
   return count;
 }
+void Wounds_Names(const void* vob) { for (const Piece& p : g_pieces) if (p.npc == vob && !Post_Knows((const void*)(size_t)p.key)) Post_NameBody((const void*)(size_t)p.key, p.order); }
 void Wounds_End() {
   // backwards: two wounds may have moved the same corner
   for (auto u = g_undo.rbegin(); u != g_undo.rend(); ++u) memcpy(u->at, u->was, 17);

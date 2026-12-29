@@ -74,6 +74,12 @@ sampler Meter : register(s12);
 sampler DetailMap : register(s5);
 
 static const float3 kLight = float3(0.299, 0.587, 0.114);
+// Direct3D 9 counts pixels from their corner, Direct3D 11 from their middle
+#ifdef DX11
+static const float HALF = 0;
+#else
+static const float HALF = 0.5;
+#endif
 // the picture of the game is made for the screen. Light can only be added and multiplied where twice as much is twice as bright
 float3 Linear(float3 c) { return pow(max(c, 0), 2.2); }
 float3 Screen(float3 c) { return pow(max(c, 0), 0.4545455); }
@@ -110,6 +116,8 @@ float3 SkyIn(float3 way, float3 sun) {
 
 void VS(float4 p : POSITION, float2 t : TEXCOORD0, out float4 op : POSITION, out float2 ot : TEXCOORD0) { op = p; ot = t; }
 
+float4 PS_Copy(float2 t : TEXCOORD0) : COLOR { return tex2Dlod(Picture, float4(t, 0, 0)); }
+
 // a quarter of the size. Alpha: what is bright enough to glow
 float4 PS_Small(float2 t : TEXCOORD0) : COLOR {
   float3 c = tex2D(Picture, t + Pixel.xy * float2(-1, -1)).rgb + tex2D(Picture, t + Pixel.xy * float2(1, -1)).rgb
@@ -131,12 +139,38 @@ float4 PS_Blur(float2 t : TEXCOORD0) : COLOR {
 // y: 1 = our own corners have to be turned around as well
 float4 Turned : register(c86);
 float4 Seat(float4 o) { o.z = Turned.y > 0.5 ? o.w - o.z : o.z; return o; }
+// a place seen from the camera, as if it were some cm nearer: things that lie on other things must not flicker
+#ifdef DX11
+// GD3D11: near is 1, far is 0. Written so that nothing is lost in the distance
+float4 Seen(float3 p, float cm) { float q = max(p.z - cm, View.x * 0.5); return float4(p.x / View.z, p.y / View.w, p.z * View.x * (View.y - q) / ((View.y - View.x) * q), p.z); }
+#else
+float4 Seen(float3 p, float cm) { float A = View.y / (View.y - View.x); return Seat(float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A * p.z / max(p.z - cm, View.x * 0.5), p.z)); }
+#endif
+#ifdef GBUFFER
+// what GD3D11 wants to know besides the color: which way it looks (seen from the camera), how much it shines and how sharply, how much light the world has there
+static float3 SolidNormal = float3(0, 0, -1);
+static float2 SolidGloss = float2(0, 30);
+static float SolidLight = 1;
+#endif
 // distance in cm. The sky has none: it is drawn without depth
+#ifdef DX11
+float Far(float d) { return d; }
+#else
 float Far(float d) { return View.x * View.y / max(View.y - d * (View.y - View.x), 0.0001); }
+#endif
 // always 0 = near, 1 = far
+#ifdef DX11
+// distances at once: 1 - d would lose nearly all that is far away
+float Raw(float2 t) { float d = tex2Dlod(Depth, float4(t, 0, 0)).r; return d <= 0 ? 1e9 : View.x * View.y / (View.x + d * (View.y - View.x)); }
+#else
 float Raw(float2 t) { return abs(Turned.x - tex2Dlod(Depth, float4(t, 0, 0)).r); }
+#endif
 // exactly 1: mountains in the distance come very close to it
+#ifdef DX11
+bool Sky(float d) { return d >= 1e8; }
+#else
 bool Sky(float d) { return d >= 0.9999998; }
+#endif
 float3 Place(float2 t, float z) { return float3((t.x * 2 - 1) * View.z, (1 - t.y * 2) * View.w, 1) * z; }
 
 float3 FromWorld(float3 w) { return World[0].xyz * w.x + World[1].xyz * w.y + World[2].xyz * w.z; }
@@ -592,7 +626,11 @@ float4 GrassLight[2] : register(c124);
 float4 GrassLight[2] : register(c84);
 #endif
 // Gothic I has no light at all in some shades. Its rocks are pale enough for that, grass and stones would be black. w: how much they get at least
+#ifdef DX11
+float3 InShade(float light) { return 1; }
+#else
 float3 InShade(float light) { return lerp(max(GrassLight[0].rgb, GrassLight[1].rgb * GrassLight[0].w), GrassLight[1].rgb, light); }
+#endif
 void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 c : TEXCOORD1) {
   float3 eye = float3(World[0].w, World[1].w, World[2].w);
   // see GrassCorner in Grass.cpp. The corners go around the card: bottom left, top left, top right, bottom right
@@ -631,7 +669,7 @@ void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0
   // one that has sunk is not drawn
   // the ground below may have been lifted a little, see VS_Ground
   float over = 8 * Lifted.x * saturate((3000 - away) / 800);
-  o = small <= 0 || FromWorld(root.xyz - eye).z < 5 ? float4(0, 0, -2, 1) : Seat(float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A * p.z / max(p.z - over, View.x * 0.5), p.z));
+  o = small <= 0 || FromWorld(root.xyz - eye).z < 5 ? float4(0, 0, -2, 1) : Seen(p, over);
   // two rows of four pictures
   float row = kind > 3.5 ? 1 : 0;
   t = float4((kind - row * 4 + lerp(0.012, 0.988, k.x * 0.5 + 0.5)) / 4, (row + 1 - k.y * 0.985) * 0.5, k.y, p.z);
@@ -644,7 +682,11 @@ void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0
   c.rgb = lerp(c.rgb, dot(c.rgb, kLight) * float3(0.98, 1.0, 0.92), 0.48 * GrassSet.z) * (1 - 0.28 * GrassSet.z);
   // plants have a color of their own, and some of them are dying
   if (kind > 3.5) c.rgb *= lerp(float3(0.80, 0.72, 0.74), float3(0.78, 0.60, 0.46), step(0.90, frac(k.z * 5.3))) * lerp(0.78, 1.12, frac(k.z * 3.1));
+#ifdef DX11
+  c.a = tone.a;
+#else
   c.a = pow(saturate(dot(normalize(p), SunWay.xyz)), 3);
+#endif
 }
 float4 PS_Grass(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float2 at : VPOS) : COLOR {
   float4 g = tex2D(Picture, t.xy);
@@ -652,6 +694,12 @@ float4 PS_Grass(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float2 at : VPOS) : 
   // light from behind shines through the thin upper half
   // ears: not too yellow
   if (g.r > g.g * 1.05) g.rgb = lerp(g.rgb, dot(g.rgb, kLight), 0.35);
+#ifdef GBUFFER
+  // a meadow as a whole looks up
+  SolidNormal = FromWorld(float3(0, 1, 0));
+  SolidLight = c.a;
+  return float4(g.rgb * c.rgb * lerp(0.50, 1.14, t.z), 1);
+#endif
   float3 color = g.rgb * c.rgb * lerp(0.50, 1.14, t.z) * (1 + 0.9 * c.a * t.z * SunColor.rgb * saturate(Clouds.w));
   color *= lerp(1, float3(0.82, 0.88, 1.0), Night());
   // the fog of the game
@@ -661,7 +709,7 @@ float4 PS_Grass(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float2 at : VPOS) : 
 
 float4 CloserThan(float3 p, float cm) {
   float A = View.y / (View.y - View.x);
-  return Seat(float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A * p.z / max(p.z - cm, View.x * 0.5), p.z));
+  return Seen(p, cm);
 }
 // Stones and leaves on the ground, see LitterPoint in Litter.cpp
 void VS_Litter(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLOR2, float4 tone : COLOR0, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 c : TEXCOORD1, out float3 w : TEXCOORD2, out float3 n : TEXCOORD3) {
@@ -679,6 +727,10 @@ void VS_Litter(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLOR
   t = float4(what.b > 0.5 ? what.r * 2 - 1 : turned.a * 2 - 1, what.g * 2 - 1, what.b, away);
   // the sky lights what looks up, and the ground takes light away below
   c = float4(tone.rgb * InShade(tone.a) * (0.62 + 0.42 * n.y) * 1.25, what.a);
+#ifdef DX11
+  c.rgb = tone.rgb * 1.15;
+  t.z = (what.b > 0.5 ? 1 : 0) + tone.a * 0.49;
+#endif
 }
 // Leaves on their way down. They fill a box around the camera that moves along without being seen, as the dust does. y: how much forest there is
 void VS_Falling(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLOR2, float4 tone : COLOR0, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 c : TEXCOORD1, out float3 w : TEXCOORD2, out float3 n : TEXCOORD3) {
@@ -699,15 +751,24 @@ void VS_Falling(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLO
   float3 p = FromWorld(w - eye);
   float A = View.y / (View.y - View.x), away = length(p);
   bool gone = turned.r > GrassSet.y || middle.z < 170 || length(middle) > 1150;
-  o = gone ? float4(0, 0, -2, 1) : Seat(float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z));
+  o = gone ? float4(0, 0, -2, 1) : Seen(p, 0);
   n = normalize(cross(y, x));
   t = float4(k, 1, away);
+#ifdef DX11
+  t.z = 1.45;
+  c = float4(lerp(dot(tone.rgb, kLight), tone.rgb, 0.65), own);
+#else
   c = float4(lerp(dot(tone.rgb, kLight), tone.rgb, 0.65) * GrassLight[1].rgb * (0.75 + 0.35 * abs(n.y)) * 0.95, own);
+#endif
 }
 float4 PS_Litter(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float3 w : TEXCOORD2, float3 n : TEXCOORD3, float2 at : VPOS) : COLOR {
   // in the distance they dissolve, each at a place of its own. (Do not let them sink: under a bridge or an arch they would come out again)
   clip(saturate((GrassSet.x * (0.55 + 0.35 * c.a) - t.w) / 300 + 1) - lerp(0.5, Even(at) * 0.998, Frame.y) - 0.001);
   float3 color = c.rgb;
+#ifdef GBUFFER
+  SolidLight = saturate((t.z - (t.z > 0.5 ? 1 : 0)) / 0.49);
+  SolidNormal = FromWorld(normalize(n));
+#endif
   // from three sides, or it would be drawn out on slopes
   float3 side = pow(abs(n), 3);
   side /= side.x + side.y + side.z;
@@ -722,8 +783,16 @@ float4 PS_Litter(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float3 w : TEXCOORD
   else {
     float3 bent = normalize(n + float3(g.r - 0.5, 0, g.g - 0.5) * 1.1), sun = normalize(ToWorld(SunWay.xyz) + float3(0, 0.0001, 0));
     // dark where it goes into the ground
+#ifdef GBUFFER
+    SolidNormal = FromWorld(bent);
+    color *= (0.40 + 1.2 * g.a) * lerp(0.50, 1, saturate(t.x * 0.5 + 0.5));
+#else
     color *= (0.40 + 1.2 * g.a) * (1 + (dot(bent, sun) - dot(n, sun)) * 0.8 * saturate(Clouds.w)) * lerp(0.50, 1, saturate(t.x * 0.5 + 0.5));
+#endif
   }
+#ifdef GBUFFER
+  return float4(color, 1);
+#endif
   color = lerp(color, Above.rgb, saturate((t.w - Sea.y) / max(Sea.z - Sea.y, 1)));
   return float4(color, 1);
 }
@@ -777,13 +846,17 @@ void VS_Clutter(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLO
   float3 p = FromWorld(w - eye);
   float A = View.y / (View.y - View.x), away = length(p);
   // whole things have gone before the end: the pixel shader has dissolved them
-  o = gone ? float4(0, 0, -2, 1) : kind == 13 ? CloserThan(p, 9) : Seat(float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z));
+  o = gone ? float4(0, 0, -2, 1) : kind == 13 ? CloserThan(p, 9) : Seen(p, 0);
   t = float4(what.rg * 2 - 1, kind, away);
   float3 light = InShade(tone.a);
   float3 plain = tone.rgb;
   if (kind > 0.5 && kind < 4.5) { plain = lerp(plain, dot(plain, kLight) * float3(1.16, 1.0, 0.52), 0.55) * lerp(float3(1.12, 0.94, 0.75), float3(0.92, 1.02, 0.92), 0.5 + 0.5 * sin(at.x / 430 + 1.3 * sin(at.z / 370))); plain = lerp(plain, float3(0.30, 0.17, 0.06) * (0.7 + 0.6 * own), 0.75 * step(0.88, frac(own * 9.7))); }
   c = float4(plain * light, own);
+#ifdef DX11
+  n.w = kind > 12.5 && kind < 14.5 ? turned.a : tone.a;
+#else
   n.w = kind > 12.5 && kind < 14.5 ? turned.a : saturate(dot(light, kLight) * 1.6);
+#endif
 }
 #endif
 float4 PS_Clutter(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float3 w : TEXCOORD2, float4 n4 : TEXCOORD3, float2 at : VPOS, float face : VFACE) : COLOR {
@@ -792,6 +865,10 @@ float4 PS_Clutter(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float3 w : TEXCOOR
   float3 n = normalize(n4.xyz + float3(0, 0.0001, 0)), sun = normalize(ToWorld(SunWay.xyz) + float3(0, 0.0001, 0)), v = normalize(w - float3(World[0].w, World[1].w, World[2].w));
   float3 color = c.rgb;
   float direct = saturate(Clouds.w), thin = 0, alpha = 1, lit = 1;
+#ifdef GBUFFER
+  SolidNormal = FromWorld(dot(n, v) > 0 ? -n : n);
+  SolidLight = kind > 12.5 && kind < 14.5 ? 1 : n4.w;
+#endif
   if (kind == 13) {
     // a footprint: sole and heel are pressed in, and there is a little wall of earth around them
     float2 k = float2(x, y * 2 - 1);
@@ -860,6 +937,11 @@ float4 PS_Clutter(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float3 w : TEXCOOR
     float4 g = tex2D(DetailMap, w.xz / 21 + c.a) * 0.5 + tex2D(DetailMap, float2(w.x + w.z, w.y) / 21 + c.a) * 0.5;
     color *= 0.45 + 1.1 * g.a;
   }
+#ifdef GBUFFER
+  // leaves let light through, so they are as bright from below as from above
+  if (thin > 0) SolidNormal = normalize(SolidNormal + FromWorld(float3(0, 1.2, 0)));
+  return float4(color * lit, alpha);
+#endif
   // the sky from above, the sun from one side or through the leaf
   float facing = dot(n, sun);
   color *= lit * (0.60 + 0.38 * n.y + 0.45 * direct * (thin > 0 ? abs(facing) * 0.75 : saturate(facing)));
@@ -885,7 +967,7 @@ float InSpace(float3 w) { return Noise3(w.xz, w.y); }
 // The place on the screen, and a distance that is some cm smaller than the true one: for what lies on an old surface
 float4 Closer(float3 p, float cm) {
   float A = View.y / (View.y - View.x);
-  return Seat(float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A * p.z / max(p.z - cm, View.x * 0.5), p.z));
+  return Seen(p, cm);
 }
 // how wide steps are at a distance: the mesh gets coarser, and so does the picture
 float Softness(float away) { return clamp(away * 0.0085, 6.5, 60); }
@@ -988,7 +1070,11 @@ void VS_Ground(float3 at : POSITION, float2 u : TEXCOORD0, float4 set : COLOR0, 
   round_ = FromWorld(normalize(float3((h - hx) * much / 14, 1, (h - hz) * much / 14))) * (much > 0.01 ? 1 : 0);
   uv = u;
   // hollows get less of the sky
+#ifdef DX11
+  light = float4(set.aaa, lerp(1, 0.80 + 0.36 * h, saturate(much / 5)));
+#else
   light = float4(lerp(GrassLight[0].rgb, GrassLight[1].rgb, set.a) * lerp(1, 0.80 + 0.36 * h, saturate(much / 5)), 1);
+#endif
 }
 // A limb that was cut off, see Wounds_DrawPieces. set: r = flesh, a = light
 void VS_Piece(float3 at : POSITION, float2 u : TEXCOORD0, float3 n : NORMAL, float4 set : COLOR0, out float4 o : POSITION, out float4 light : COLOR0, out float2 uv : TEXCOORD0, out float3 p : TEXCOORD1, out float3 round_ : TEXCOORD2, out float4 more : TEXCOORD3) {
@@ -997,7 +1083,11 @@ void VS_Piece(float3 at : POSITION, float2 u : TEXCOORD0, float3 n : NORMAL, flo
   round_ = FromWorld(n);
   uv = u;
   // set.b: how much darker it is there
+#ifdef DX11
+  light = float4(set.aaa, 1 - set.b);
+#else
   light = float4(lerp(GrassLight[0].rgb, GrassLight[1].rgb, set.a) * (0.75 + 0.25 * n.y) * (1 - set.b), 1);
+#endif
   more = float4(at, set.r);
 }
 // Walls, roofs and beams: the height map of their picture moves the corners
@@ -1024,7 +1114,11 @@ void VS_Wall(float2 k : POSITION, float3 p1 : TEXCOORD0, float2 u1 : TEXCOORD1, 
   p = FromWorld(old - eye);
   n = flat_;
   inside = back;
+#ifdef DX11
+  light = float4(all.aaa, 1);
+#else
   light = float4(lerp(GrassLight[0].rgb, GrassLight[1].rgb, all.a), 1);
+#endif
 }
 // Cliffs and walls of stone stay as the game has painted them, PS_ReliefFast colors them like all other ground. Only the surface is no longer flat: what is
 // bright in the picture stands out a little, in soft shapes
@@ -1048,7 +1142,11 @@ void VS_Rock(float2 k : POSITION, float3 p1 : TEXCOORD0, float2 u1 : TEXCOORD1, 
   // color and light as on the flat rock
   p = FromWorld(old - eye);
   round_ = 0;
+#ifdef DX11
+  light = float4(all.aaa, 1);
+#else
   light = float4(lerp(GrassLight[0].rgb, GrassLight[1].rgb, all.a), 1);
+#endif
 }
 #endif
 
@@ -1106,6 +1204,11 @@ float4 PS_Wall(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD
     float4 g = tex2Dgrad(DetailMap, q, ux * 5, uy * 5);
     c *= 1 + (g.a - 0.5) * (0.9 + 0.7 * carve) * saturate(1.4 - away / 650) * Detail.x;
   }
+#ifdef GBUFFER
+  SolidNormal = FromWorld(bent);
+  SolidLight = light.g;
+  return float4(saturate(c * hollow * lerp(1, shade, 0.4)), 1);
+#endif
   // the upper edge of a stone against its lower one: in the shade this is all the light that shows its shape
   float sky = FromSky(bent.y) / FromSky(clamp(n.y, -0.3, 0.8)) * hollow * (1 + (0.55 + 0.35 * carve) * clamp(bent.y - n.y, -0.8, 0.8));
   float3 much = sky + shines * 1.25 * (saturate(dot(bent, sun)) * shade - saturate(out_) * 0.62) * float3(1.06, 1.0, 0.90);
@@ -1155,7 +1258,7 @@ float Lit(float3 w, float3 n, float2 pixel) {
   float3 m = float3(dot(ShadowNear[0], a), dot(ShadowNear[1], a), dot(ShadowNear[2], a));
   float rim = max(abs(m.x), abs(m.y)), use = 1 - smoothstep(0.82, 0.97, rim), near = 0, wide = 0;
   [branch] if (use > 0) {
-    float2 t = float2(m.x * 0.5 + 0.5, 0.5 - m.y * 0.5) + 0.5 / 2048;
+    float2 t = float2(m.x * 0.5 + 0.5, 0.5 - m.y * 0.5) + HALF / 2048;
     // how far away is what throws the shadow? The farther, the softer
     float gap = 0, count = 0.001;
     for (int k = 0; k < 6; k++) {
@@ -1177,7 +1280,7 @@ float Lit(float3 w, float3 n, float2 pixel) {
   [branch] if (use < 1) {
     float4 b = float4(w + n * 9, 1);
     float3 f = float3(dot(ShadowFar[0], b), dot(ShadowFar[1], b), dot(ShadowFar[2], b));
-    float2 t = float2(f.x * 0.5 + 0.5, 0.5 - f.y * 0.5) + 0.5 / 2048;
+    float2 t = float2(f.x * 0.5 + 0.5, 0.5 - f.y * 0.5) + HALF / 2048;
     for (int i = 0; i < 9; i++) {
       float s, c;
       sincos(turn + i * 2.3999632, s, c);
@@ -1573,7 +1676,7 @@ float4 PS_Water(float2 t : TEXCOORD0) : COLOR {
   [branch] if (WaveSet.y > 0 && abs(w.y - RipplePlace.w) < 40) {
     float2 rt = (w.xz - RipplePlace.xy) * RipplePlace.z;
     float2 inside = saturate((0.5 - abs(rt - 0.5)) * 12);
-    float3 ring = tex2Dlod(Ripples, float4(rt + 0.5 / 256, 0, 0)).rgb - 0.5;
+    float3 ring = tex2Dlod(Ripples, float4(rt + HALF / 256, 0, 0)).rgb - 0.5;
     float there = inside.x * inside.y * WaveSet.y;
     wave.xy += ring.gb * 2 * 1.5 * there;
     churned = saturate(length(ring.gb) * 5 - 0.35) * there;
@@ -1741,7 +1844,13 @@ float3 EnvAt(float3 way, float rough) {
 // Beams are much darker than the plaster between them. 1 = a beam
 float BeamAt(float2 q, float lod, float mean) { return smoothstep(0.92, 0.66, dot(tex2Dlod(Picture, float4(q, 0, lod)).rgb, kLight) / mean); }
 float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform bool fast, uniform bool person) {
+#ifdef GBUFFER
+  // light.a: how much of the color is left in hollows
+  SolidLight = light.g;
+  light = light.a;
+#else
   light.rgb = Golden(light.rgb);
+#endif
   bool beams = false;
   if (fast && !person) beams = Detail.w > 0.5;
   float2 ux = ddx(uv), uy = ddy(uv);
@@ -1768,6 +1877,11 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
       float4 c = tex2Dgrad(Picture, uv, ux, uy);
       float r = tex2Dgrad(Soft, uv, ux, uy).r;
       n = dot(round_, round_) > 0.25 ? normalize(round_) : n;
+#ifdef GBUFFER
+      SolidNormal = n;
+      SolidGloss = float2(Relief.z * 0.06 * r, 30);
+      return float4(c.rgb * light.rgb, 1);
+#endif
       float3 toLamp = ReliefLamp.xyz - p;
       float far_ = length(toLamp), lamp = saturate(1 - far_ / ReliefLamp.w);
       toLamp /= max(far_, 1);
@@ -1839,6 +1953,9 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
   float change = (dot(bent, ReliefSun.xyz) - dot(n, ReliefSun.xyz)) * ReliefSun.w * 0.75 + (dot(bent, toLamp) - dot(n, toLamp)) * lamp * 1.1;
   // without any light from the side: the camera itself, so that something remains
   change += (dot(bent, -v) - dot(n, -v)) * (0.35 + 0.45 * carve);
+#ifdef GBUFFER
+  change = 0;
+#endif
 
   // a little shadow behind what is high, as seen from the light
   float3 to = ReliefSun.xyz * ReliefSun.w * 0.7 + toLamp * lamp;
@@ -1888,7 +2005,9 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
       float close = saturate(1.6 - away / 170) * 0.7;
       float3 turned = side * ((g.r - 0.5) + (g2.r - 0.5) * close) + up_ * ((g.g - 0.5) + (g2.g - 0.5) * close);
       float3 finer = normalize(bent + turned * (0.65 + 0.75 * carve) * near);
+#ifndef GBUFFER
       change += ((dot(finer, ReliefSun.xyz) - dot(bent, ReliefSun.xyz)) * ReliefSun.w * 0.75 + (dot(finer, toLamp) - dot(bent, toLamp)) * lamp * 1.1 + (dot(finer, -v) - dot(bent, -v)) * 0.45);
+#endif
       bent = finer;
       fine = ((g.a - 0.5) * 1.15 + (g2.a - 0.5) * 0.8 * close) * near * (1 + 0.7 * carve);
     }
@@ -1922,6 +2041,12 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
     c.rgb *= 1 - 0.45 * metal;
   }
   c.rgb *= light.rgb * clamp(1 + change, 0.62 - 0.24 * min(carve, 1.3), 1.40 + 0.35 * carve) * (1 - saturate(dark * 2.6) * (fast ? 0.5 + 0.22 * Stuff.w : 0.5) * strong * part) * hollow * (1 + fine);
+#ifdef GBUFFER
+  SolidNormal = bent;
+  SolidGloss = lerp(float2(gloss * 0.30 * (0.35 + 0.65 * r.r) * (1 - mossy), 30), float2(0.9, 60), metal);
+  c.a = 1;
+  return c;
+#endif
   c.rgb += light.rgb * shine * gloss * (0.35 + 0.65 * r.r) * (1 - mossy) * (1 - metal);
   if (fast) {
     [branch] if (Stuff.y > 0 && away < 2600) {
@@ -1948,6 +2073,9 @@ float4 FogColor : register(c60);
 float4 FogRange : register(c61);
 float4 PS_ReliefFast(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 round_ : TEXCOORD2) : COLOR {
   float4 c = ReliefColor(light, uv, p, round_, true, false);
+#ifdef GBUFFER
+  return c;
+#endif
   c.rgb = lerp(saturate(c.rgb), FogColor.rgb, FogColor.a * FogKept(FogRange.z > 0.5 ? length(p) : p.z, FogRange.x, FogRange.y));
   return c;
 }
@@ -2146,7 +2274,9 @@ float4 BodyOf(float4 light, float2 uv, float3 p, float3 round_, uniform bool hur
   }
   // the ice of the game, asked for here because there is no room later
   if (hurt) { float3 k = p - Wound[0].xyz; ice = IceOf(float2(dot(k, Wound[2].xyz), dot(k, cross(Wound[1].xyz, Wound[2].xyz))), lod); }
+#ifndef GBUFFER
   light.rgb += BodySky.rgb * (1 + 0.3 * dot(round_, ReliefUp.xyz)) * saturate(1 - dot(light.rgb, kLight) / max(dot(BodySky.rgb, kLight) * 2, 0.001));
+#endif
   float4 c = ReliefColor(light, uv, p, round_, true, true);
   float3 lit = Golden(light.rgb), v = normalize(p);
   float front = saturate(-dot(n, v));
@@ -2162,7 +2292,9 @@ float4 BodyOf(float4 light, float2 uv, float3 p, float3 round_, uniform bool hur
   c.rgb *= 1 + skin * edge * float3(0.34, 0.06, -0.04);
   // the light from behind around hair, cloth and shoulders
   float behind = saturate(dot(v, ReliefSun.xyz) * 0.75 + 0.35) * ReliefSun.w * saturate(dot(n, ReliefSun.xyz) + 0.55) + saturate(dot(v, toLamp) * 0.75 + 0.35) * lamp * saturate(dot(n, toLamp) + 0.55);
+#ifndef GBUFFER
   c.rgb += lit * (0.10 + 0.55 * c.rgb) * pow(1 - front, 3) * behind * 1.25 * BodySet.y;
+#endif
 
   if (hurt) {
     // beasts are skin everywhere, people only where their skin is seen
@@ -2180,6 +2312,11 @@ float4 BodyOf(float4 light, float2 uv, float3 p, float3 round_, uniform bool hur
     float3 bent = normalize(n + clamp((a_ * hx + b_ * hy) / det, -0.6, 0.6) * 1.6);
     float shade = saturate(0.66 + 0.35 * (dot(bent, ReliefUp.xyz) - dot(n, ReliefUp.xyz)) + 0.45 * (dot(bent, ReliefSun.xyz) - dot(n, ReliefSun.xyz)) * ReliefSun.w + 0.45 * (dot(bent, toLamp) - dot(n, toLamp)) * lamp);
     float wet = pow(saturate(dot(bent, normalize(ReliefSun.xyz - v))), 26) * ReliefSun.w + pow(saturate(dot(bent, normalize(toLamp - v))), 22) * lamp;
+#ifdef GBUFFER
+    wet = 0;
+    SolidNormal = normalize(SolidNormal + bent - n);
+    SolidGloss = max(SolidGloss, float2(0.55 * saturate(A.x * 2 + soaked * 0.5), 40));
+#endif
     float grey = dot(c.rgb, kLight);
     // how light the picture of the body is here without its light: the flesh keeps to that, or it would glow on dark fur
     float3 level_ = lit * lerp(0.72, 1, saturate(grey / max(dot(lit, kLight), 0.02) * 3.2));
@@ -2233,6 +2370,9 @@ float4 BodyOf(float4 light, float2 uv, float3 p, float3 round_, uniform bool hur
       c.rgb = lerp(c.rgb, float3(0.33, 0.36, 0.39) * lit * (0.6 + 0.4 * t), A.y * D.x * 0.5);
     }
   }
+#ifdef GBUFFER
+  return float4(saturate(c.rgb), 1);
+#endif
   c.rgb = lerp(saturate(c.rgb), FogColor.rgb, FogColor.a * FogKept(FogRange.z > 0.5 ? length(p) : p.z, FogRange.x, FogRange.y));
   return c;
 }
@@ -2267,6 +2407,12 @@ float4 PS_Crystal(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCO
   c = lerp(c, float3(0.72, 0.79, 0.82), smoothstep(0.20, 0.0, side + (spot - 0.5) * 0.25) * 0.35);
   // blood has frozen into the foot of it
   c = lerp(c, c * float3(0.62, 0.24, 0.23), saturate((1.3 - uv.y + (spot - 0.5) * 1.6) * 0.8) * 0.8);
+#ifdef GBUFFER
+  SolidNormal = n;
+  SolidLight = light.g;
+  SolidGloss = float2(0.6, 40);
+  return float4(saturate(c), 0.95 * smoothstep(-0.3, 1.5, uv.y + (Fleck(p.xy * 0.55) - 0.5) * 1.8));
+#endif
   float sun = saturate(dot(n, ReliefSun.xyz)) * ReliefSun.w;
   c *= light.rgb * (1.0 + 0.20 * dot(n, ReliefUp.xyz) + 0.22 * sun);
   c += light.rgb * (pow(1 - saturate(-dot(n, v)), 3) * 0.05 + pow(saturate(dot(reflect(v, n), ReliefSun.xyz)), 14) * ReliefSun.w * 0.14 * saturate(t));

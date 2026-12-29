@@ -4,6 +4,7 @@
 // The world as plain triangles, for things that the renderer of the game cannot do: shadows and grass. Scene.cpp reads the game,
 // Shadow.cpp draws, and neither knows the headers of the other
 
+#include <string>
 #include <vector>
 
 namespace ENGINE {
@@ -63,6 +64,8 @@ namespace ENGINE {
   const std::vector<PieceCorner>& Wounds_Crystals();
   // a picture that comes with the game, as it is in its files
   bool Game_Picture(const char* name, std::vector<unsigned char>& all);
+  // the name of a picture of the game (zCTexture)
+  std::string Game_PictureName(const void* picture);
   // Post.cpp: from now on Post_TextureOf(name) is the picture with this number of the body that was drawn last
   void Post_NameBody(const void* name, int order);
   bool Post_Knows(const void* name);
@@ -86,6 +89,10 @@ namespace ENGINE {
   int Scene_Shape(void* polygon);
   // is there water within some 60 m
   bool Scene_WaterNear(float x, float z);
+  // is this picture (zCTexture) on the world itself, or only on things in it
+  bool Scene_InWorld(const void* picture);
+  // height of the nearest lake, -1e6 = there is none within some 35 m. sea: how far the sea is
+  float Scene_Lake(const float at[3], float sea, float* seaAway, float* lakeAway);
   // Where even water of these two heights lies around a place, in steps of kWetStep cm: 255 = there or close by, 0 = far from it. False: as before
   const int kWetSize = 128;
   const float kWetStep = 100;

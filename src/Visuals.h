@@ -89,6 +89,8 @@ namespace ENGINE {
   // Wounds.cpp: around the drawing of a body
   int Wounds_Begin(zCVob* vob, const Place& place, float (*out)[4], bool* dry, float* person);
   void Wounds_End();
+  // GD3D11: this body has been drawn, its pictures are known
+  void Wounds_Names(const void* vob);
   // before a body is drawn: where its weapon is
   void Wounds_Track(zCVob* vob);
   // for tests: 0 blade, 1 point, 2 club, 3 fire, 4 cold, 5 claws, 6 lightning
@@ -137,6 +139,8 @@ namespace ENGINE {
   void Post_ReliefLight(const float sun[4], const float lamp[4], const float up[4]);
   // heights of the sea and of the nearest lake: the land above them is wet
   void Post_Shore(float sea, float lake);
+  // looks for the renderer, once
+  void Post_Ready();
   // a picture of the world begins
   void Post_Begin();
   // the world has been drawn, or not: from here on nothing is moved for the smoothing any more
@@ -148,6 +152,8 @@ namespace ENGINE {
   void Post_LookAround(const View& eye, const Place& place);
   void Post_Mist(const View& eye, const Place& place);
   void Post_WaterEnd(const View& view, const Sun& sun, const Place& place);
+  // GD3D11 only: grass, stones, rocks and so on, before the light
+  void Post_Solid(const View& view, const Sun& sun, const Place& place);
   // when the whole world has been drawn
   void Post_Late(const View& view, const Sun& sun, const Place& place);
   // for tests: writes the picture as it is now to a file (.bmp)
@@ -170,7 +176,6 @@ namespace ENGINE {
   // the shader as text, or the file that replaces it
   std::string ShaderSource();
 
-  // Post11.cpp: the same for GD3D11
-  bool Post11_Find();
-  void Post11_Late();
+  // is the picture drawn by GD3D11
+  bool Post_Is11();
 }

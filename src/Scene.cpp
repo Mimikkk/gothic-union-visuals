@@ -5,6 +5,7 @@
 #include <string>
 #include <cmath>
 #include <unordered_map>
+#include <unordered_set>
 #include "Scene.h"
 #include "Visuals.h"
 
@@ -24,6 +25,7 @@ float Scene_Sea() { return Scene_World() ? g_sea : -1e6f; }
 // distance, which are left out
 static unsigned g_number = 0;
 unsigned Scene_Known() { return g_number; }
+static std::unordered_set<const void*> g_worldPictures;
 unsigned Scene_World() {
   static zCBspLeaf* known = nullptr;
   static int count = 0;
@@ -66,6 +68,8 @@ unsigned Scene_World() {
     for (zCPolygon* p : all) if (p->material && p->material->matGroup == zMAT_GROUP_WATER && p->polyNumVert > 2 && p->vertex && fabsf(p->polyPlane.normal[1]) > 0.95f && fabsf(p->vertex[0]->position[1] - g_sea) < 13) { const double a = p->GetArea(); sum += a * p->vertex[0]->position[1]; area += a; }
     if (area > 0) g_sea = (float)(sum / area);
   }
+  g_worldPictures.clear();
+  for (zCPolygon* p : all) if (p->material && p->material->texture) g_worldPictures.insert(p->material->texture);
   g_waters.clear();
   for (zCPolygon* p : all) if (p->material && p->material->matGroup == zMAT_GROUP_WATER && p->polyNumVert > 2 && p->vertex) { const zVEC3& at = p->vertex[0]->position; g_waters[Key((int)floorf(at[0] / kCell), (int)floorf(at[2] / kCell))].push_back(p); }
   for (zCPolygon* p : all) {
@@ -269,10 +273,34 @@ static int WallOf(zCMaterial* m) {
   else if (has({ "ODWATOR", "ODWARING", "ODWAZIEGEL", "ODWASIFF", "NCODWAWAND", "ODWABROWNSTONE", "OTWASTONE", "ORKODWA" })) kind = SHAPE_STONE;
   return known[texture] = kind;
 }
+bool Scene_InWorld(const void* picture) { return g_worldPictures.count(picture) != 0; }
 bool Scene_WaterNear(float x, float z) {
   const int cx = (int)floorf(x / kCell), cz = (int)floorf(z / kCell);
   for (int i = cx - 2; i <= cx + 2; i++) for (int k = cz - 2; k <= cz + 2; k++) if (g_waters.count(Key(i, k))) return true;
   return false;
+}
+float Scene_Lake(const float at[3], float sea, float* seaAway, float* lakeAway) {
+  float lake = -1e6f, nearest = 3500, nearestSea = 1e6f;
+  const int cx = (int)floorf(at[0] / kCell), cz = (int)floorf(at[2] / kCell);
+  for (int i = cx - 2; i <= cx + 2; i++) for (int k = cz - 2; k <= cz + 2; k++) {
+    const auto cell = g_waters.find(Key(i, k));
+    if (cell != g_waters.end()) for (zCPolygon* p : cell->second) {
+      if (!p->vertex || fabsf(p->polyPlane.normal[1]) < 0.95f) continue;
+      float away = 0;
+      for (int c = 0; c < 2; c++) {
+        float lo = 1e9f, hi = -1e9f;
+        for (int n = 0; n < p->polyNumVert; n++) { const float v = p->vertex[n]->position[c * 2]; lo = std::min(lo, v); hi = std::max(hi, v); }
+        const float e = at[c * 2], d = std::max({ lo - e, e - hi, 0.0f });
+        away += d * d;
+      }
+      away = sqrtf(away);
+      const float y = p->vertex[0]->position[1];
+      if (fabsf(y - sea) <= 100) nearestSea = std::min(nearestSea, away);
+      else if (away < nearest) { nearest = away; lake = y; }
+    }
+  }
+  *seaAway = nearestSea; *lakeAway = nearest;
+  return lake;
 }
 // The land has the height of the sea in many places far from it. Only the water itself says where a shore is
 bool Scene_WetMap(const float at[3], float sea, float lake, unsigned char* out, float corner[2]) {
