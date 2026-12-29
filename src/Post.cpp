@@ -19,7 +19,9 @@
 #include <tlhelp32.h>
 #include "Shadow.h"
 #include "Scene.h"
+#include "Post11.h"
 #include "Profile.h"
+#include "Shaders11.h"
 #include "Visuals.h"
 
 namespace ENGINE {
@@ -28,6 +30,8 @@ template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr;
 
 static IDirect3DDevice9* g_device = nullptr;
 static bool g_searched = false, g_broken = false, g_is11 = false;
+bool Post_Is11() { return g_is11; }
+static bool Ready();
 
 static IDirect3DTexture9* g_wet = nullptr;
 static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {}, * g_ground = nullptr, * g_bottom = nullptr, * g_clouds = nullptr, * g_half = nullptr, * g_noise = nullptr, * g_air = nullptr, * g_fire[2] = {}, * g_meter[2] = {};
@@ -42,11 +46,12 @@ static ULONGLONG g_meterTime = 0;
 static IDirect3DTexture9* g_depth = nullptr;
 static IDirect3DSurface9* g_depthSurface = nullptr, * g_gameDepth = nullptr;
 static bool g_noDepth = false;
+static float g_reverse[4] = {};
 // the shadow map of the sun, for the dust. Belongs to Shadow.cpp
 static IDirect3DTexture9* g_sunMap = nullptr, * g_sunMapFar = nullptr;
 // With MSAA the game keeps its own depth map, and a copy with one sample for each pixel is made whenever the shaders need it
 static IDirect3DSurface9* g_manySamples = nullptr;
-static bool IsOurDepth(IDirect3DSurface9* s) { return s && s == (g_manySamples ? g_manySamples : g_depthSurface); }
+static bool IsOurDepth(IDirect3DSurface9* s) { return s && (g_is11 || s == (g_manySamples ? g_manySamples : g_depthSurface)); }
 static IDirect3DVertexShader9* g_vs = nullptr;
 // the others besides VS
 static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock", "VS_Plant", "VS_WorldLeaf", "VS_Wall", "VS_Fall", "VS_Mist", "VS_Clutter", "VS_Ground", "VS_Piece" };
@@ -157,9 +162,10 @@ static const void* g_pictureNow = nullptr;
 static bool g_covered = false, g_turned = false;
 void Post_Picture(const void* picture, bool covered, bool turned) { g_pictureNow = picture; g_covered = covered; g_turned = turned; }
 bool Post_HasRock() { return g_fastRelief && !g_is11 && !g_broken && g_device && g_vs && g_noise && g_depthSurface && g_set.rocks > 0; }
+static IDirect3DTexture9* Loaded(const void* picture);
 IDirect3DTexture9* Post_TextureOf(const void* picture, IDirect3DTexture9** heights) {
   const auto it = g_pictures.find(picture);
-  if (it == g_pictures.end()) return nullptr;
+  if (it == g_pictures.end()) { if (g_is11) *heights = nullptr; return g_is11 ? Loaded(picture) : nullptr; }
   // the heights keep a reference on it. Without them it may be gone
   const auto h = g_heights.find(it->second);
   if (h == g_heights.end() || !h->second.source) { g_pictures.erase(it); return nullptr; }
@@ -462,6 +468,29 @@ static IDirect3DTexture9* GameMap(const char* name, float* mean) {
   Log("the picture %s of the game: %u x %u, mean %.2f", name, w, high, *mean);
   return texture;
 }
+// GD3D11 does not tell which of its textures belongs to which picture of the game. So the pictures of ground and rock are read from the files of the game,
+// one at a time
+static IDirect3DTexture9* Loaded(const void* picture) {
+  static std::unordered_map<const void*, unsigned> tried;
+  static unsigned last = 0;
+  const auto t = tried.find(picture);
+  if (last == g_picture || !picture || (t != tried.end() && g_picture - t->second < 3000)) return nullptr;
+  last = g_picture;
+  tried[picture] = g_picture;
+  std::string name = Game_PictureName(picture);
+  name = name.substr(0, name.find('.'));
+  float mean = 0;
+  IDirect3DTexture9* const texture = name.empty() ? nullptr : GameMap(name.c_str(), &mean);
+  if (!texture) return nullptr;
+  // belongs to its heights from now on
+  Heights& h = g_heights[texture];
+  h.source = texture;
+  h.seen = g_picture;
+  g_pictures[picture] = texture;
+  texture->AddRef();
+  g_asked.push_back(texture);
+  return texture;
+}
 static void BindGameMaps() {
   if (!g_gameMapsTried) {
     g_gameMapsTried = true;
@@ -492,7 +521,7 @@ static int BodyShader() {
 void Post_Body(int count, const float (*wounds)[4], bool dry, float person, const float* sky) {
   if (count >= 0) g_bodySeen.clear();
   Round_Wounds(count, wounds);
-  g_body = count >= 0 && Post_OwnWind();
+  g_body = count >= 0 && (Post_OwnWind() || (g_is11 && Ready() && g_noise));
   g_bodyHurt = count;
   if (!g_body) return;
   float n[25][4] = {};
@@ -522,6 +551,7 @@ float Post_WallPicture(IDirect3DTexture9* picture, bool turned, int grain) {
 // Cliffs are drawn by the shader of the relief, with the numbers that the ground of the world had in this picture
 static float g_worldGloss = 0, g_worldWet = 0;
 void Post_Cliff(const Place& place) {
+  if (g_is11) { float r[4]; Post11_MadeOf(nullptr, false, r); g_worldGloss = r[2]; g_worldWet = r[3]; }
   float numbers[16] = { 1.9f * g_set.relief, 2600, g_worldGloss, g_worldWet };
   memcpy(numbers + 4, g_reliefSun, 16); memcpy(numbers + 8, g_reliefLamp, 16); memcpy(numbers + 12, g_reliefUp, 12);
   const float fog[8] = { place.above[0], place.above[1], place.above[2], 1, place.sea[1], place.sea[2], 1, 0 };
@@ -669,11 +699,11 @@ void Post_World(const Place& place) {
   if (Post_OwnWind()) PreparePlants(place);
   memcpy(g_reliefRows, place.world, 48);
   PrepareSurfaces(place);
-  if (g_device && !g_is11 && !g_broken && g_vs && g_set.detail > 0) for (int i = 0; i < 4; i++) if (!g_detail[i] && !g_noDetail) { const char name[] = { 'D', 'E', 'T', 'A', 'I', 'L', (char)('0' + i), 0 }; g_detail[i] = Painted(g_device, name); g_noDetail |= !g_detail[i]; }
+  if (g_device && !g_broken && g_vs && g_set.detail > 0) for (int i = 0; i < 4; i++) if (!g_detail[i] && !g_noDetail) { const char name[] = { 'D', 'E', 'T', 'A', 'I', 'L', (char)('0' + i), 0 }; g_detail[i] = Painted(g_device, name); g_noDetail |= !g_detail[i]; }
 }
 // what the world needs for things that shine and for moss: the noise, and what has been seen around the camera
 static void PrepareSurfaces(const Place& place) {
-  if (!g_device || g_is11 || g_broken || !g_vs || !g_noise) return;
+  if (!g_device || g_broken || !g_vs || !g_noise) return;
   BindNoise();
   const bool known = g_around[0] && g_aroundCenter[3] > 0;
   g_device->SetTexture(10, known ? g_around[g_aroundNow] : nullptr);
@@ -685,6 +715,44 @@ static void PrepareSurfaces(const Place& place) {
   g_device->SetPixelShaderConstantF(90, at, 1);
   g_device->SetPixelShaderConstantF(36, place.above, 1);
 }
+void Post_Surfaces11(const Place& place, IDirect3DTexture9* (&out)[5]) {
+  memset(out, 0, sizeof(out));
+  if (!Ready() || !g_noise) return;
+  Post_World(place);
+  const float light[12] = { g_reliefSun[0], g_reliefSun[1], g_reliefSun[2], g_reliefSun[3], g_reliefLamp[0], g_reliefLamp[1], g_reliefLamp[2], g_reliefLamp[3], g_reliefUp[0], g_reliefUp[1], g_reliefUp[2], 0 };
+  g_device->SetPixelShaderConstantF(1, light, 3);
+  g_device->SetPixelShaderConstantF(33, g_reliefRows[0], 3);
+  BindGameMaps();
+  out[0] = g_detail[0] ? g_detail[0] : g_noise;
+  out[1] = g_noise;
+  out[2] = g_aroundCenter[3] > 0 ? g_around[g_aroundNow] : nullptr;
+  out[3] = g_iceMap; out[4] = g_stainMap;
+}
+void Post_BodyNumbers11(float (*out)[4]) { g_device->GetPixelShaderConstantF(100, out[0], 27); }
+bool Post_Material11(const void* picture, IDirect3DTexture9* texture, bool cut, int body, Material11& out) {
+  if (g_set.relief <= 0 || !texture) return false;
+  D3DSURFACE_DESC d{};
+  texture->GetLevelDesc(0, &d);
+  Heights& h = g_heights[texture];
+  if (!h.source) { texture->AddRef(); h.source = texture; }
+  h.seen = g_picture;
+  if (picture) g_pictures[picture] = texture;
+  if (body && g_bodySeen.size() < 16) g_bodySeen.push_back(texture);
+  if (!h.texture) {
+    if (!h.useless && g_asked.size() < 64 && std::find(g_asked.begin(), g_asked.end(), texture) == g_asked.end()) { texture->AddRef(); g_asked.push_back(texture); }
+    return false;
+  }
+  // leaves and the like stay as GD3D11 draws them
+  if (!Post11_MadeOf(picture, body != 0, out.numbers[3])) return false;
+  out.detail = g_detailKind >= 0 ? g_detail[g_detailKind] : nullptr;
+  out.heights = h.texture;
+  const float size[4] = { (float)std::clamp<UINT>(std::max(d.Width, d.Height), 16, 512), 0, 0, 0 }, detail[4] = { out.detail ? g_set.detail : 0, g_detailWorld, 0, 0 };
+  const float stuff[4] = { g_stuff, g_set.materials, g_stuff == 0 || g_stuff == 5 ? g_set.clutter * (g_detailWorld > 0 ? 1.0f : 0.8f) : 0, std::min(g_set.relief, 1.5f) };
+  memcpy(out.numbers[0], size, 16); memcpy(out.numbers[1], detail, 16); memcpy(out.numbers[2], stuff, 16);
+  Post_Material11Shader(cut, body, out);
+  return out.shader != nullptr;
+}
+void Post_Material11Shader(bool cut, int body, Material11& out) { out.shader = g_ps[body == 2 ? BODY : body ? SKIN : cut ? RELIEFLIT : RELIEF]; }
 void Post_Detail(int kind, bool world) { g_detailKind = kind; g_detailWorld = kind == 2 ? 2.0f : world ? 1.0f : 0.0f; }
 void Post_Crown(const float* crown) { if (crown) memcpy(g_crown, crown, 32); else memset(g_crown, 0, 32); }
 void Post_Relief(float depth, float gloss, float wet) {
@@ -776,7 +844,7 @@ static void DropTextures() {
   Profile_Drop();
 }
 
-void Post_Free() { if (!g_is11) DropTextures(); }
+void Post_Free() { DropTextures(); }
 
 typedef HRESULT(WINAPI* SceneFn)(IDirect3DDevice9*);
 typedef HRESULT(WINAPI* ResetFn)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
@@ -795,7 +863,16 @@ static HRESULT WINAPI ResetEx_h(IDirect3DDevice9Ex* device, D3DPRESENT_PARAMETER
 
 static void FindDevice() {
   g_searched = true;
-  if ((g_is11 = Post11_Find())) return;
+  if ((g_is11 = Post11_Here())) {
+    g_device = Post11_Device();
+    if (!g_device) return;
+    // this device is nobody else's: what would be hooked is called directly
+    void** f = *(void***)g_device;
+    Hook_BeginScene = (SceneFn)f[41]; Hook_SetDepth = (SetDepthFn)f[39]; Hook_Clear = (ClearFn)f[43]; Hook_SetState = (SetStateFn)f[57];
+    g_fastRelief = true;
+    g_reverse[0] = g_reverse[1] = 1;
+    return;
+  }
   HMODULE owner = nullptr;
   std::string name;
   HANDLE list = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
@@ -945,11 +1022,25 @@ static unsigned long long Fingerprint(int code) {
   return h;
 }
 static unsigned long long g_keys[kAll];
+// For Direct3D 11 the text of each shader is made anew. Two of the numbers mean something else there: the shaders that take the place of those of GD3D11
+static bool g_code11 = false;
+static std::string g_text11[kAll];
+static const char* EntryOf(int i) { return g_code11 && (i == RELIEF || i == RELIEFLIT) ? "PS_ReliefFast" : i < SHADERS ? kPixelShaders[i] : kVertexShaders[i - SHADERS]; }
+static bool Needed(int i) { return !g_code11 || (i != LEAF && i != SHADERS + 1 + VS_PLANT && i != SHADERS + 1 + VS_WORLDLEAF); }
+static Source11::Kind KindOf(int i) {
+  switch (i) {
+    case GRASS: case LITTER: case CLUTTER: case RELIEFFAST: case WALL: case PIECE: case CRYSTAL: return Source11::SOLID;
+    case RELIEF: case BODY: case SKIN: return Source11::GAME;
+    case RELIEFLIT: return Source11::GAME_CUT;
+  }
+  return Source11::PLAIN;
+}
 static const char kCacheHead[8] = { 'z', 'V', 'i', 's', 'u', 'a', 'l', '2' };
 // how many are still missing
 static int ReadCache() {
   std::unordered_map<unsigned long long, int> wanted;
-  for (int i = 0; i < kAll; i++) wanted[g_keys[i]] = i;
+  int needed = 0;
+  for (int i = 0; i < kAll; i++) if (Needed(i)) { wanted[g_keys[i]] = i; needed++; }
   std::ifstream in(CachePath(), std::ios::binary);
   char head[8] = {};
   int found = 0;
@@ -965,13 +1056,13 @@ static int ReadCache() {
     g_code[it->second].hr = S_OK;
     found++;
   }
-  return kAll - found;
+  return needed - found;
 }
 static void WriteCache() {
-  for (const Code& c : g_code) if (FAILED(c.hr)) return;
+  for (int i = 0; i < kAll; i++) if (Needed(i) && FAILED(g_code[i].hr)) return;
   std::ofstream out(CachePath(), std::ios::binary | std::ios::trunc);
   out.write(kCacheHead, 8);
-  for (int i = 0; i < kAll; i++) {
+  for (int i = 0; i < kAll; i++) if (Needed(i)) {
     const unsigned size = (unsigned)g_code[i].bytes.size();
     out.write((const char*)&g_keys[i], 8);
     out.write((const char*)&size, 4);
@@ -981,11 +1072,12 @@ static void WriteCache() {
 static DWORD WINAPI CompileSome(void*) {
   for (LONG i; (i = InterlockedIncrement(&g_nextCode)) < kAll;) {
     Code& c = g_code[i];
-    if (SUCCEEDED(c.hr)) continue;
+    if (SUCCEEDED(c.hr) || !Needed(i)) continue;
     // level 3 needs more registers for the wounds than there are
     ID3DBlob* blob = nullptr, * errors = nullptr;
     const std::string& source = i < SHADERS ? g_source : g_vertexSource;
-    c.hr = g_compile(source.data(), source.size(), "zVisuals.hlsl", nullptr, nullptr, i < SHADERS ? kPixelShaders[i] : kVertexShaders[i - SHADERS], i == RELIEF ? "ps_2_a" : i < SHADERS ? "ps_3_0" : "vs_3_0", i == BODY ? D3DCOMPILE_OPTIMIZATION_LEVEL1 : D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &errors);
+    if (g_code11) c.hr = g_compile(g_text11[i].data(), g_text11[i].size(), "zVisuals.hlsl", nullptr, nullptr, EntryOf(i), i < SHADERS ? "ps_5_0" : "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &errors);
+    else c.hr = g_compile(source.data(), source.size(), "zVisuals.hlsl", nullptr, nullptr, i < SHADERS ? kPixelShaders[i] : kVertexShaders[i - SHADERS], i == RELIEF ? "ps_2_a" : i < SHADERS ? "ps_3_0" : "vs_3_0", i == BODY ? D3DCOMPILE_OPTIMIZATION_LEVEL1 : D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &errors);
     if (SUCCEEDED(c.hr) && blob) c.bytes.assign((BYTE*)blob->GetBufferPointer(), (BYTE*)blob->GetBufferPointer() + blob->GetBufferSize());
     if (FAILED(c.hr) && errors) c.errors = (const char*)errors->GetBufferPointer();
     Drop(blob);
@@ -995,11 +1087,18 @@ static DWORD WINAPI CompileSome(void*) {
 }
 static DWORD WINAPI CompileAll(void*) {
   const ULONGLONG start = GetTickCount64();
+  g_code11 = Post11_Here();
   g_source = ShaderSource();
   // the first four textures of a vertex shader have other numbers
   g_vertexSource = "#define VERTEX\n" + g_source;
-  CutSource();
-  for (int i = 0; i < kAll; i++) g_keys[i] = Fingerprint(i);
+  if (g_code11) {
+    Source11::Read(g_source);
+    for (int i = 0; i < kAll; i++) if (Needed(i)) { g_text11[i] = Source11::Make(EntryOf(i), i >= SHADERS, KindOf(i)); g_keys[i] = Fnv(Fnv(11, ZV_VERSION, strlen(ZV_VERSION)), g_text11[i].data(), g_text11[i].size()); }
+  }
+  else {
+    CutSource();
+    for (int i = 0; i < kAll; i++) g_keys[i] = Fingerprint(i);
+  }
   const int missing = ReadCache();
   if (!missing) { Log("shaders: from the file, %u ms", (unsigned)(GetTickCount64() - start)); return 0; }
   HMODULE dll = LoadLibraryA("d3dcompiler_47.dll");
@@ -1021,7 +1120,9 @@ void Post_Start() { g_compiler = CreateThread(nullptr, 16 << 20, CompileAll, nul
 
 static bool Compile() {
   if (g_compiler) { WaitForSingleObject(g_compiler, INFINITE); CloseHandle(g_compiler); g_compiler = nullptr; }
-  for (int i = 0; i < kAll; i++) {
+  // the renderer came later than this plugin
+  if (g_code11 != g_is11) { for (Code& c : g_code) c = {}; g_nextCode = -1; CompileAll(nullptr); }
+  for (int i = 0; i < kAll; i++) if (Needed(i)) {
     Code& c = g_code[i];
     HRESULT hr = c.hr;
     if (FAILED(hr)) Log("%s: %s", i < SHADERS ? kPixelShaders[i] : kVertexShaders[i - SHADERS], c.errors.c_str());
@@ -1034,6 +1135,7 @@ static bool Compile() {
   return SUCCEEDED(hr) || Fail("vertex layout", hr);
 }
 
+static bool Ready();
 // the picture of a texture. Its texture keeps it alive
 static IDirect3DSurface9* Top(IDirect3DTexture9* t) { IDirect3DSurface9* s = nullptr; if (SUCCEEDED(t->GetSurfaceLevel(0, &s))) s->Release(); return s; }
 
@@ -1088,7 +1190,6 @@ IDirect3DTexture9* Painted(IDirect3DDevice9* device, const char* name) {
 
 // Which way the depth goes. The renderer may turn it around, and then "nearer" is a greater number. How the game's own things are compared
 // tells it. x: the depth map is turned around, y: our corners have to be as well (not if the viewport does it)
-static float g_reverse[4] = {};
 static void SeeDepth() {
   DWORD compare = 0;
   D3DVIEWPORT9 view{};
@@ -1118,7 +1219,7 @@ static void Pass(IDirect3DPixelShader9* shader, IDirect3DTexture9* from, IDirect
   const float pixel[4] = { 1.0f / in.Width, 1.0f / in.Height, stepX, stepY };
   g_device->SetPixelShaderConstantF(0, pixel, 1);
   // Direct3D 9 counts from the corner of a pixel, textures from its middle
-  const float x = 1.0f / out.Width, y = 1.0f / out.Height;
+  const float x = g_is11 ? 0 : 1.0f / out.Width, y = g_is11 ? 0 : 1.0f / out.Height;
   const float quad[4][6] = { { -1 - x, 1 + y, 0, 1, 0, 0 }, { 1 - x, 1 + y, 0, 1, 1, 0 }, { -1 - x, -1 + y, 0, 1, 0, 1 }, { 1 - x, -1 + y, 0, 1, 1, 1 } };
   g_device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(quad[0]));
 }
@@ -1172,7 +1273,14 @@ static bool HaveDepth(IDirect3DSurface9* depth, const D3DSURFACE_DESC& picture) 
   if (g_noDepth || !depth) return false;
   if (g_depthKept && g_depth) return true;
   if (IsOurDepth(depth)) {
-    if (g_manySamples) ResolveDepth();
+    if (g_is11 && !g_depth) {
+      D3DSURFACE_DESC z{};
+      depth->GetDesc(&z);
+      const HRESULT hr = g_device->CreateTexture(z.Width, z.Height, 1, D3DUSAGE_DEPTHSTENCIL, (D3DFORMAT)MAKEFOURCC('I', 'N', 'T', 'Z'), D3DPOOL_DEFAULT, &g_depth, nullptr);
+      if (FAILED(hr)) { Log("no depth map (%08lX)", hr); g_noDepth = true; return false; }
+      g_depth->GetSurfaceLevel(0, &g_depthSurface);
+    }
+    if (g_manySamples || g_is11) ResolveDepth();
     return true;
   }
   D3DSURFACE_DESC d{};
@@ -1371,7 +1479,7 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
   const bool began = SUCCEEDED(Hook_BeginScene(g_device));
   SeeDepth();
   const DWORD states[][2] = { { D3DRS_ZENABLE, TRUE }, { D3DRS_ZWRITEENABLE, TRUE }, { D3DRS_ZFUNC, (DWORD)(g_reverse[0] > 0 ? D3DCMP_GREATEREQUAL : D3DCMP_LESSEQUAL) }, { D3DRS_ALPHABLENDENABLE, FALSE }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE },
-    { D3DRS_CULLMODE, D3DCULL_NONE }, { D3DRS_FOGENABLE, FALSE }, { D3DRS_SCISSORTESTENABLE, FALSE }, { D3DRS_FILLMODE, D3DFILL_SOLID }, { D3DRS_SRGBWRITEENABLE, FALSE }, { D3DRS_CLIPPLANEENABLE, 0 }, { D3DRS_COLORWRITEENABLE, 7 } };
+    { D3DRS_CULLMODE, D3DCULL_NONE }, { D3DRS_FOGENABLE, FALSE }, { D3DRS_SCISSORTESTENABLE, FALSE }, { D3DRS_FILLMODE, D3DFILL_SOLID }, { D3DRS_SRGBWRITEENABLE, FALSE }, { D3DRS_CLIPPLANEENABLE, 0 }, { D3DRS_COLORWRITEENABLE, (DWORD)(g_is11 ? 15 : 7) } };
   for (auto& s : states) g_device->SetRenderState((D3DRENDERSTATETYPE)s[0], s[1]);
   g_device->SetPixelShaderConstantF(3, &eye.nearest, 1);
   g_device->SetPixelShaderConstantF(5, &sun.x, 3);
@@ -1416,17 +1524,19 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
   g_device->SetTexture(D3DVERTEXTEXTURESAMPLER0, g_noise);
   if (clutter) { Clutter_Draw(g_device, g_moreVs[VS_CLUTTER], g_ps[CLUTTER], eye, place, g_set.clutter, g_set.life); Profile_Mark("clutter"); }
   if (grass) Grass_Draw(g_device, g_moreVs[VS_GRASS], g_ps[GRASS], eye, place, std::min(g_set.grass, 1.6f) * place.rain[3]);
-  if (rock && Falls_Any()) { D3DVIEWPORT9 view{}; g_device->GetViewport(&view); Falls_Draw(g_device, g_moreVs[VS_FALL], g_ps[FALL], g_noise, eye, place, (int)view.Height, false); }
+  if (rock && !g_is11 && Falls_Any()) { D3DVIEWPORT9 view{}; g_device->GetViewport(&view); Falls_Draw(g_device, g_moreVs[VS_FALL], g_ps[FALL], g_noise, eye, place, (int)view.Height, false); }
   if (began) g_device->EndScene();
   before->Apply();
   Drop(before);
 }
 
+void Post_Ready() { if (!g_searched && Post11_Here()) Ready(); }
+void Post_Solid(const View& eye, const Sun& sun, const Place& place) { if (Ready() && g_noise) DrawGrass(eye, sun, place); }
 void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place& place) {
   Watch watch("early");
   if (!Ready() || (g_set.corners <= 0 && g_set.sky <= 0 && sun.air <= 0 && g_set.lamps <= 0 && g_set.bounce <= 0 && place.weather[0] <= 0 && place.weather[1] <= 0 && place.clouds[0] <= 0 && g_set.sunShadows <= 0)) return;
   Profile_Mark("world");
-  DrawGrass(eye, sun, place);
+  if (!g_is11) DrawGrass(eye, sun, place);
   Profile_Mark("grass");
   Session s(eye, sun, place);
   if (!s.ready || !s.deep) return;
@@ -1467,7 +1577,7 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   g_device->SetPixelShaderConstantF(64, g_inside, 1);
   Profile_Mark("shadow maps");
   // the nearest three fires throw shadows
-  const int fireCount = g_set.fireShadows > 0 ? (int)lamps.light[3] : 0;
+  const int fireCount = g_set.fireShadows > 0 && !g_is11 ? (int)lamps.light[3] : 0;
   const float fires[4] = { (float)fireCount, 0, 0, fireCount ? g_set.fireShadows : 0 };
   g_device->SetPixelShaderConstantF(65, fires, 1);
   const float contact[4] = { g_set.contact, g_set.water, 0, 0 };
@@ -1510,6 +1620,8 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   if (place.weather[1] > 0) { PassTo(GROUND, g_copy, g_ground); g_device->SetTexture(4, g_ground); }
   if (place.clouds[0] > 0) { PassTo(CLOUD, g_copy, g_clouds); g_device->SetTexture(1, g_clouds); }
   Profile_Mark("clouds");
+  // GD3D11 has put the light of the sun and of lamps on everything already, with shadows
+  if (g_is11) { const float no[4] = {}, own[4] = { 0, lamps.light[1], lamps.light[2], 0 }; g_device->SetPixelShaderConstantF(47, no, 1); g_device->SetPixelShaderConstantF(8, own, 1); }
   // only the shade, for tests
   if (Post_ShowShade()) s.Finish(SHADE, g_corner[0]); else s.Finish(EARLY, g_copy);
   Profile_Mark("early");
@@ -1611,7 +1723,7 @@ static void ScaleBack() {
   Profile_Mark("larger");
 }
 void Post_Begin() {
-  if (g_is11) return;
+  if (g_is11) { g_steadyOn = g_moving = false; Post11_Begin(); return; }
   ScaleOn();
   if (g_device) DepthAgain();
   Profile_Start(g_device);
@@ -1640,6 +1752,7 @@ void Post_Aside(bool begin) {
   if (was && Hook_SetTransform) Hook_SetTransform(g_device, D3DTS_PROJECTION, &now);
 }
 void Post_End() {
+  if (g_is11) { Post11_End(); return; }
   // the picture was not finished by us
   ScaleBack();
   if (!g_moving && !g_steadyOn) return;
@@ -1648,9 +1761,9 @@ void Post_End() {
   if (g_havePlain) { const D3DMATRIX m = g_plain; Hook_SetTransform(g_device, D3DTS_PROJECTION, &m); }
 }
 
-bool Post_HasClouds() { return !g_set.valley && g_set.shader && g_set.clouds > 0 && !g_is11 && !g_broken && g_depthSurface && g_vs; }
+bool Post_HasClouds() { return !g_set.valley && g_set.shader && g_set.clouds > 0 && !g_broken && g_depthSurface && g_vs; }
 // the sky of the valley keeps its own clouds, but not those that come with rain: they are one flat sheet, like water above the head
-bool Post_HasStorm() { return g_set.valley && g_set.shader && g_set.clouds > 0 && !g_is11 && !g_broken && g_depthSurface && g_vs; }
+bool Post_HasStorm() { return g_set.valley && g_set.shader && g_set.clouds > 0 && !g_broken && g_depthSurface && g_vs; }
 
 // ================================================================ water
 // inside of a session, before water is drawn
@@ -1683,7 +1796,7 @@ static void LookAround(const Place& place) {
 }
 // water is near, but not on the screen: when the player turns to it, the mirror has to know what was here
 void Post_LookAround(const View& eye, const Place& place) {
-  if ((g_set.water <= 0 && g_set.materials <= 0) || Post_ShowShade() || g_is11 || !Ready() || !g_depthSurface || (g_aroundAt == g_picture && g_around[0])) return;
+  if ((g_set.water <= 0 && g_set.materials <= 0) || Post_ShowShade() || !Ready() || !g_depthSurface || (g_aroundAt == g_picture && g_around[0])) return;
   IDirect3DSurface9* depth = nullptr;
   g_device->GetDepthStencilSurface(&depth);
   const bool ours = IsOurDepth(depth);
@@ -1695,7 +1808,7 @@ void Post_LookAround(const View& eye, const Place& place) {
 }
 // foam and spray where water lands, over the water
 void Post_Mist(const View& eye, const Place& place) {
-  if (g_set.water <= 0 || !g_noise || g_set.rocks <= 0 || Post_ShowShade() || g_is11 || !Ready() || !g_depthSurface || !Falls_Any()) return;
+  if (g_set.water <= 0 || !g_noise || g_set.rocks <= 0 || Post_ShowShade() || !Ready() || !g_depthSurface || !Falls_Any()) return;
   IDirect3DSurface9* depth = nullptr;
   g_device->GetDepthStencilSurface(&depth);
   const bool ours = IsOurDepth(depth);
@@ -1720,7 +1833,7 @@ void Post_Mist(const View& eye, const Place& place) {
 }
 
 bool Post_WaterBegin(const View& eye, const Place& place) {
-  if (g_set.water <= 0 || Post_ShowShade() || g_is11 || !Ready() || !g_depthSurface || !g_ground) return false;
+  if (g_set.water <= 0 || Post_ShowShade() || !Ready() || !g_depthSurface || !g_ground) return false;
   IDirect3DSurface9* depth = nullptr;
   g_device->GetDepthStencilSurface(&depth);
   const bool ours = IsOurDepth(depth);
@@ -1739,6 +1852,7 @@ bool Post_WaterBegin(const View& eye, const Place& place) {
     LookAround(place);
   }
   Profile_Mark("water copy");
+  if (g_is11) return true;
   g_device->GetRenderState(D3DRS_ZWRITEENABLE, &g_wantedWrite);
   g_leaveDepth = true;
   Hook_SetState(g_device, D3DRS_ZWRITEENABLE, TRUE);
@@ -1778,11 +1892,10 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
   Watch watch("late");
   struct Large { ~Large() { ScaleBack(); } } large;
   const bool ready = Ready();
-  if (g_is11) { Post11_Late(); return; }
   if (!ready) return;
   if (Post_ShowShade()) return;
   Sun seen = sun;
-  if (!g_depthSurface) seen.rays = 0;
+  if (!g_depthSurface || g_is11) seen.rays = 0;
   Profile_Mark("smoke etc.");
   Session s(eye, seen, place);
   if (!s.ready) return;
@@ -1790,6 +1903,7 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
   g_watchDepth = false;
   if (s.deep) g_device->SetTexture(2, g_depth);
   Profile_Mark("late session");
+  if (g_is11) { const float moon[4] = { NightNow() }; g_device->SetPixelShaderConstantF(4, moon, 1); }
   IDirect3DTexture9* picture = g_copy;
   g_moving = false;
   if (g_steadyOn && s.deep) {
@@ -1946,16 +2060,24 @@ void Post_Rain(bool on) {
 }
 
 bool Post_ShowShade() { static const bool show = GetEnvironmentVariableA("ZVISUALS_SHADE", nullptr, 0) > 0; return show; }
+static const char* g_savePath = nullptr;
+static bool g_saveQuarter = false;
+static void SaveNow(const char* path, bool quarter);
 void Post_Save(const char* path, bool quarter) {
   if (!g_searched) FindDevice();
   if (!g_device) return;
+  g_savePath = path; g_saveQuarter = quarter;
+  if (g_is11) Post11_Now([] { SaveNow(g_savePath, g_saveQuarter); }); else SaveNow(path, quarter);
+}
+static void SaveNow(const char* path, bool quarter) {
   IDirect3DSurface9* target = nullptr, * plain = nullptr;
   if (FAILED(g_device->GetRenderTarget(0, &target)) || !target) return;
   D3DSURFACE_DESC d{};
   target->GetDesc(&d);
   // with MSAA there are several samples for each pixel, so first a plain copy
   IDirect3DSurface9* flat = nullptr;
-  if (d.MultiSampleType != D3DMULTISAMPLE_NONE && SUCCEEDED(g_device->CreateRenderTarget(d.Width, d.Height, d.Format, D3DMULTISAMPLE_NONE, 0, FALSE, &flat, nullptr))) {
+  if (g_is11) d.Format = D3DFMT_A8R8G8B8;
+  if ((g_is11 || d.MultiSampleType != D3DMULTISAMPLE_NONE) && SUCCEEDED(g_device->CreateRenderTarget(d.Width, d.Height, d.Format, D3DMULTISAMPLE_NONE, 0, FALSE, &flat, nullptr))) {
     g_device->StretchRect(target, nullptr, flat, nullptr, D3DTEXF_NONE);
     Drop(target);
     target = flat;

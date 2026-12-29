@@ -17,6 +17,7 @@
 #include <unordered_map>
 #include <vector>
 #include "Visuals.h"
+#include "Post11.h"
 #include "Scene.h"
 
 
@@ -638,6 +639,8 @@ static bool g_personShadows = false;
 static View Eye() {
   float x = 90, y = 60;
   g_camera->GetFOV(x, y);
+  // GD3D11 has a near and a far end of its own
+  if (const float* p = Post_Is11() ? Post11_Projection() : nullptr) return { p[0], p[1], p[2], p[3] };
   return { g_camera->nearClipZ, g_camera->farClipZ, tanf(x * 0.00872665f), tanf(y * 0.00872665f) };
 }
 // A save can be loaded in the middle of a picture. The game has a new camera then, and the one of this picture is gone
@@ -741,6 +744,7 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   const bool ours = g_set.shader && ogame && world == ogame->GetGameWorld();
   if (ours) {
     g_camera = &camera;
+    Post_Ready();
     Post_Begin();
     // the lights for the relief
     const Sun sun = SunNow(camera, 1, 1);
@@ -798,7 +802,8 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
     if (NestTest() != 1) { g_camera = nullptr; return; }
   }
   if (TestHour() >= 0 && ogame && world == ogame->GetGameWorld()) SunNow(camera, 1, 1);
-  if (ours) { g_camera = &camera; const View eye = Eye(); Post_Late(eye, seenSun, seenPlace); }
+  if (ours && !Post_Is11()) { g_camera = &camera; const View eye = Eye(); Post_Late(eye, seenSun, seenPlace); }
+  if (Post_Is11()) Post_End();
   static const bool above = GetEnvironmentVariableA("ZVISUALS_UP", nullptr, 0) > 0;
   if (above && ours && g_testFrame % 150 == 100) Log("TEST from above: far clip %.0f, fog %.0f to %.0f", camera.farClipZ, seenPlace.sea[1], seenPlace.sea[2]);
   if (world == ogame->GetGameWorld()) WalkTest(seenPlace);
@@ -925,10 +930,47 @@ static void DrawWater(zCRnd_D3D* renderer, void* edx, const View& eye, const Sun
   }
 }
 
+// ================================================================ the same for GD3D11, called by Post11.cpp
+static Place Now11() {
+  Place place = PlaceNow(*g_camera);
+  // its fog comes after all of this, over everything
+  place.sea[1] = 1e6f; place.sea[2] = 2e6f;
+  return place;
+}
+void Post11_Solid() {
+  if (!g_camera) return;
+  const View eye = Eye();
+  Post_Solid(eye, SunNow(*g_camera, eye.halfWidth, eye.halfHeight), Now11());
+}
+void Post11_Early() {
+  if (!g_camera) return;
+  const View eye = Eye();
+  const Place place = Now11();
+  const float at[3] = { place.world[0][3], place.world[1][3], place.world[2][3] };
+  float seaAway = 0, lakeAway = 0;
+  const float lake = Scene_Lake(at, place.sea[3], &seaAway, &lakeAway);
+  Post_Shore(fabsf(lake - place.sea[3]) < 100 && lakeAway < seaAway ? -1e6f : place.sea[3], lake);
+  Post_Early(eye, SunNow(*g_camera, eye.halfWidth, eye.halfHeight), g_lamps, place);
+  // the picture and the distances before there is water
+  if (!Post_WaterBegin(eye, place)) Post_LookAround(eye, place);
+}
+void Post11_Water() {
+  if (!g_camera || g_set.water <= 0) return;
+  const View eye = Eye();
+  const Place place = Now11();
+  Post_WaterEnd(eye, SunNow(*g_camera, eye.halfWidth, eye.halfHeight), place);
+  Post_Mist(eye, place);
+}
+void Post11_Last() {
+  if (!g_camera) return;
+  const View eye = Eye();
+  Post_Late(eye, SunNow(*g_camera, eye.halfWidth, eye.halfHeight), Now11());
+}
+
 void __fastcall SeeThrough_h(void* renderer, void* edx) {
   const unsigned from = (unsigned)_ReturnAddress();
   if (g_camera && !Alive(*g_camera) && NestTest() != 1) g_camera = nullptr;
-  if (g_camera && !g_early && ByTheWorld(from)) {
+  if (g_camera && !g_early && !Post_Is11() && ByTheWorld(from)) {
     g_early = true;
     const View eye = Eye();
     const Sun sun = SunNow(*g_camera, eye.halfWidth, eye.halfHeight);
@@ -1207,10 +1249,86 @@ int __fastcall VobRender_h(zCVob* vob, zTRenderContext& context) {
 }
 
 
+// ================================================================ surfaces and bodies for GD3D11
+Place Post11_Place() { return g_camera ? PlaceNow(*g_camera) : Place{}; }
+bool Post11_MadeOf(const void* picture, bool body, float* relief) {
+  relief[1] = 2600; relief[3] = 0;
+  if (body) {
+    Post_Detail(3, false);
+    Post_Stuff(3.25f);
+    relief[0] = 0.35f * g_set.relief; relief[2] = g_set.gloss;
+    return true;
+  }
+  if (picture && ((zCTexture*)picture)->hasAlpha) return false;
+  const bool world = !picture || Scene_InWorld(picture);
+  static thread_local char room[sizeof(zCMaterial)];
+  zCMaterial* const m = (zCMaterial*)room;
+  m->texture = (zCTexture*)picture;
+  const int kind = picture ? MadeOf(m) : 0;
+  Made(kind, world);
+  relief[0] = (world ? (kind == kBark ? 0.9f : 1.9f) : kind == kBark ? 0.5f : 1.0f) * g_set.relief;
+  relief[2] = (world ? 0.5f : 1.0f) * g_set.gloss;
+  return true;
+}
+// GD3D11 draws people itself. It lets the engine move what a model carries just before that
+void __fastcall ModelNext_h(zCModel*, void*);
+static auto Hook_ModelNext = Union::CreateHook((void*)At(0x005667F0, 0x00580900), &ModelNext_h, Union::HookType::Hook_Detours);
+static const void* g_modelNow = nullptr;
+void Post11_ModelsEnd() { if (g_modelNow) { Wounds_Names(g_modelNow); g_modelNow = nullptr; Post_Body(-1, nullptr, false); Post11_Body(0); } }
+void __fastcall ModelNext_h(zCModel* model, void* edx) {
+  Hook_ModelNext(model, edx);
+  if (!Post_Is11() || !Post11_Solids()) return;
+  Post11_ModelsEnd();
+  zCVob* const vob = model->homeVob;
+  if (!vob || vob->type != zVOB_TYPE_NSC || g_set.relief <= 0) return;
+  float wounds[64][4] = {}, person = 0;
+  bool dry = false;
+  Wounds_Track(vob);
+  const int count = Wounds_Begin(vob, g_place, wounds, &dry, &person);
+  Wounds_End();
+  if (count <= 0 && g_set.skin <= 0) return;
+  Post_Body(count, wounds, dry, person, nullptr);
+  g_modelNow = vob;
+  Post11_Body(count > 0 ? 2 : 1);
+}
+// The texture of Direct3D 11 for a picture of the game lies two steps behind it: picture > surface of GD3D11 > its texture. Where exactly is found by looking
+// for one that has just been used
+static bool ReadAt(const void* at, void* to, size_t n) { SIZE_T got = 0; return at && ReadProcessMemory(GetCurrentProcess(), at, to, n, &got) && got == n; }
+void Post11_Names(const std::unordered_set<void*>& wanted, std::unordered_map<void*, const void*>& out) {
+  static int first = -1, second = -1;
+  auto& list = zCTexture::classDef->objectList;
+  auto surface = [](zCObject* o) { void* s = nullptr; ReadAt(&((zCTex_D3D*)o)->xtex_pddtex[0], &s, 4); return s; };
+  if (first < 0) {
+    // memory is full of old pointers: the way that fits most often is the right one
+    std::unordered_map<int, int> fits;
+    int seen = 0;
+    for (int i = 0; i < list.GetNum() && seen < 400; i++) {
+      void* const s = list[i] ? surface(list[i]) : nullptr;
+      void* inside[128] = {};
+      if (!s || !ReadAt(s, inside, sizeof(inside))) continue;
+      seen++;
+      for (int a = 1; a < 128; a++) {
+        void* deeper[12] = {};
+        if ((size_t)inside[a] < 0x10000 || ((size_t)inside[a] & 3) || !ReadAt(inside[a], deeper, sizeof(deeper))) continue;
+        for (int b = 0; b < 12; b++) if (deeper[b] && wanted.count(deeper[b])) fits[a << 8 | b]++;
+      }
+    }
+    int best = 0;
+    for (auto& f : fits) if (f.second > best) { best = f.second; first = f.first >> 8; second = f.first & 255; }
+    if (best < 5) { first = -1; return; }
+    Log("GD3D11: textures found at %d, %d", first * 4, second * 4);
+  }
+  for (int i = 0; i < list.GetNum(); i++) {
+    void* const s = list[i] ? surface(list[i]) : nullptr;
+    void* t = nullptr, * v = nullptr;
+    if (s && ReadAt((void**)s + first, &t, 4) && t && ReadAt((void**)t + second, &v, 4) && v) out[v] = list[i];
+  }
+}
+
 } // namespace ENGINE
 
 BOOL WINAPI DllMain(HMODULE, DWORD reason, LPVOID) {
   if (reason == DLL_PROCESS_ATTACH && GetGameVersion() != ENGINE_VERSION) return FALSE;
-  if (reason == DLL_PROCESS_ATTACH) { ENGINE::Memory_Start(); ENGINE::Post_Start(); }
+  if (reason == DLL_PROCESS_ATTACH) { ENGINE::Memory_Start(); ENGINE::Post11_Start(); ENGINE::Post_Start(); }
   return TRUE;
 }
