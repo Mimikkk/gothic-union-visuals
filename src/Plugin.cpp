@@ -338,17 +338,28 @@ static bool SheetCamera(zMAT4& m) {
 // ZVISUALS_WOUND=25: a duel. ZVISUALS_PREY stands there alive, a fresh one each time. ZVISUALS_WHO strikes it with a real blow of the engine, 80 cm of air
 // between them, from above, from the left and from the right. Then an arrow, fire, ice and lightning, each from three sides, from 7 m away.
 // Seen from where the blow came from, and from the side. Pictures: zVisuals-d<kind><way><view>.bmp. ZVISUALS_SHARE: how much of the life is lost
-// ZVISUALS_SERIES=1: one creature for each row and 1, 3, 6 blows. Rows: light and heavy blows of a sword, light and heavy ones of a club
-static bool Series() { static const bool on = GetEnvironmentVariableA("ZVISUALS_SERIES", nullptr, 0) > 0; return on; }
+// ZVISUALS_BLOWS=1: one creature for each row and 1, 3, 6 blows. Rows: light and heavy blows of a sword, light and heavy ones of a club
+static bool Series() { static const bool on = GetEnvironmentVariableA("ZVISUALS_BLOWS", nullptr, 0) > 0; return on; }
 static void Duel(zMAT4& m, oCNpc* who) {
   static oCNpc* prey = nullptr;
   static zVEC3 base, ahead, side, from;
   static float share = 0.35f;
   oCNpc* hero = oCNpc::player;
+  // how even the pictures come: the mean and the three slowest of each round
+  static LARGE_INTEGER last_{}; static double sum_ = 0, worst_[3] = {}; static int at_[3] = {}, many_ = 0;
+  {
+    LARGE_INTEGER now, hz; QueryPerformanceCounter(&now); QueryPerformanceFrequency(&hz);
+    const double ms = last_.QuadPart ? (now.QuadPart - last_.QuadPart) * 1000.0 / hz.QuadPart : 0; last_ = now;
+    const int f = g_testFrame - 200, each = Series() ? 300 : 110;
+    if (f >= 0 && f % each == 0 && many_) { Log("TEST even %d: mean %.2f ms, slowest %.1f (%d) %.1f (%d) %.1f (%d)", f / each - 1, sum_ / many_, worst_[0], at_[0], worst_[1], at_[1], worst_[2], at_[2]); sum_ = 0; many_ = 0; worst_[0] = worst_[1] = worst_[2] = 0; }
+    else if (f > 0) { if (ms > 20 && f < 480) Log("TEST late %d: %.1f ms", f, ms); sum_ += ms; many_++; for (int i = 0; i < 3; i++) if (ms > worst_[i]) { for (int k = 2; k > i; k--) { worst_[k] = worst_[k - 1]; at_[k] = at_[k - 1]; } worst_[i] = ms; at_[i] = f % each; break; } }
+  }
   const bool series = Series();
-  const int kRound = series ? 240 : 110, frame = g_testFrame - 200, round = frame / kRound, real = frame % kRound, row = round / 3, way = round % 3;
+  // ZVISUALS_FROM: the round to begin with, three are one row
+  static const int first = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_FROM", v, sizeof(v)) > 0 ? atoi(v) : 0; }();
+  const int kRound = series ? 300 : 110, frame = g_testFrame - 200, round = frame / kRound + first, real = frame % kRound, row = round / 3, way = round % 3;
   // a series has two more blows in the middle of each round
-  const int in = !series || real < 74 ? real : real < 204 ? 73 : real - 130, kind = series ? 0 : row;
+  const int in = !series || real < 74 ? real : real < 264 ? 73 : real - 190, kind = series ? 0 : row;
   if (frame < 0 || row > (series ? 3 : 4)) return;
   if (series) share = row % 2 ? 0.14f : 0.05f;
   if (frame == 0) {
@@ -374,12 +385,15 @@ static void Duel(zMAT4& m, oCNpc* who) {
     prey->GetEM(0)->KillMessages(); prey->SetHeadingAtWorld(side * -1.0f);
     who->state.EndCurrentState(); who->GetEM(0)->KillMessages();
     if (in == 1 && kind == 0 && !series) who->EquipBestWeapon(2);
-    if (in == 2 && kind == 0 && (series ? way == 0 && row % 2 == 0 : !who->GetWeapon())) {
+    if (in == 2 && kind == 0 && (series ? round == first || (way == 0 && row % 2 == 0) : !who->GetWeapon())) {
       const bool club = series && row > 1;
+      char own[64] = {};
       int index = -1;
+      // ZVISUALS_WEAPON: another club, such as a staff
+      if (club && GetEnvironmentVariableA("ZVISUALS_WEAPON", own, sizeof(own)) > 0) index = parser->GetIndex(zSTRING(own));
       if (club) for (const char* n : { "ITMW_1H_MACE_03", "ITMW_1H_MACE_01", "ITMW_1H_CLUB_01", "ITMW_1H_VLK_MACE", "ITMW_1H_BAU_MACE" }) if (index < 0) index = parser->GetIndex(zSTRING(n));
       for (const char* n : { "ITMW_1H_SWORD_03", "ITMW_1H_SWORD_LONG_03", "ITMW_1H_SWORD_01", "ITMW_1H_SLD_SWORD", "ITMW_1H_MIL_SWORD", "ITMW_1H_VLK_SWORD" }) if (index < 0) index = parser->GetIndex(zSTRING(n));
-      if (index >= 0) { who->PutInSlot(zSTRING("ZS_RIGHTHAND"), zfactory->CreateItem(index), 1); who->SetWeaponMode(3); }
+      if (index >= 0) { who->PutInSlot(zSTRING("ZS_RIGHTHAND"), zfactory->CreateItem(index), 1); who->SetWeaponMode(strstr(own, "_2H_") ? 4 : 3); }
       Log("TEST duel: sword %d, %s", index, who->GetWeapon() ? "in the hand" : "NOT in the hand");
     }
     const zTBBox3D& b = prey->bbox3D;
@@ -397,7 +411,7 @@ static void Duel(zMAT4& m, oCNpc* who) {
     const zVEC3 w = who->GetPositionWorld();
     const float at[3] = { w[0], w[1] + 40, w[2] };
     if (kind == 0) {
-      const int ani = who->GetModel()->GetAniIDFromAniName(zSTRING(swing == 0 ? "S_1HATTACK" : swing == 1 ? "T_1HATTACKL" : "T_1HATTACKR"));
+      const int ani = who->GetModel()->GetAniIDFromAniName(zSTRING(who->GetWeaponMode() == 4 ? (swing == 0 ? "S_2HATTACK" : swing == 1 ? "T_2HATTACKL" : "T_2HATTACKR") : swing == 0 ? "S_1HATTACK" : swing == 1 ? "T_1HATTACKL" : "T_1HATTACKR"));
       who->GetEM(0)->OnMessage(new oCMsgAttack(swing == 0 ? oCMsgAttack::EV_ATTACKFORWARD : swing == 1 ? oCMsgAttack::EV_ATTACKLEFT : oCMsgAttack::EV_ATTACKRIGHT, ani, 0), who);
     }
     else Wounds_Test(prey, kind == 1 ? 1 : kind == 2 ? 3 : kind == 3 ? 4 : 6, at, 0.6f, share);

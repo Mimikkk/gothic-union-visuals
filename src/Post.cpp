@@ -52,8 +52,8 @@ static IDirect3DVertexShader9* g_vs = nullptr;
 static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock", "VS_Plant", "VS_WorldLeaf", "VS_Wall", "VS_Fall", "VS_Mist", "VS_Clutter", "VS_Ground", "VS_Piece" };
 enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, VS_ROCK, VS_PLANT, VS_WORLDLEAF, VS_WALL, VS_FALL, VS_MIST, VS_CLUTTER, VS_GROUND, VS_PIECE, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Fall", "PS_Wall", "PS_Around", "PS_Mist", "PS_Body", "PS_Clutter", "PS_Fog", "PS_Larger", "PS_Crisp", "PS_Piece", "PS_Crystal" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, FALL, WALL, AROUND, MIST, BODY, CLUTTER, FOG, LARGER, CRISP, PIECE, CRYSTAL, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Fall", "PS_Wall", "PS_Around", "PS_Mist", "PS_Body", "PS_Clutter", "PS_Fog", "PS_Larger", "PS_Crisp", "PS_Piece", "PS_Crystal", "PS_Skin" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, FALL, WALL, AROUND, MIST, BODY, CLUTTER, FOG, LARGER, CRISP, PIECE, CRYSTAL, SKIN, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -478,10 +478,22 @@ static void BindGameMaps() {
   }
   g_device->SetPixelShaderConstantF(125, g_gameMaps, 1);
 }
+// The shader with the wounds is only for the hurt. After a world was loaded all bodies get it for a while: the picture is the same, and the driver
+// prepares it then and not at the first blow of a fight
+static int g_bodyHurt = 0, g_warm = 0;
+static unsigned g_warmWorld = 0;
+static int BodyShader() {
+  // The driver makes another version of a shader for each set of pictures that are there. So something is always there
+  for (DWORD s : { 5, 9, 10 }) { IDirect3DBaseTexture9* t = nullptr; g_device->GetTexture(s, &t); if (t) t->Release(); else g_device->SetTexture(s, g_noise); }
+  if (g_warmWorld != Scene_Known()) { g_warmWorld = Scene_Known(); g_warm = 300; }
+  if (g_warm > 0) { g_warm--; return BODY; }
+  return g_bodyHurt > 0 ? BODY : SKIN;
+}
 void Post_Body(int count, const float (*wounds)[4], bool dry, float person, const float* sky) {
   if (count >= 0) g_bodySeen.clear();
   Round_Wounds(count, wounds);
   g_body = count >= 0 && Post_OwnWind();
+  g_bodyHurt = count;
   if (!g_body) return;
   float n[25][4] = {};
   if (count > 0) memcpy(n[0], wounds, count * 48);
@@ -492,7 +504,8 @@ void Post_Body(int count, const float (*wounds)[4], bool dry, float person, cons
   g_device->SetPixelShaderConstantF(100, n[0], 25);
   const float none[4] = {};
   g_device->SetPixelShaderConstantF(126, sky ? sky : none, 1);
-  if (count > 0) BindGameMaps();
+  // the driver makes another version of a shader when a picture is missing, so they are there from the start
+  if (count > 0 || g_warm > 0) BindGameMaps();
   BindNoise();
 }
 float Post_WallPicture(IDirect3DTexture9* picture, bool turned, int grain) {
@@ -586,7 +599,7 @@ static bool ReliefOn() {
       for (int i = 0; i < g_putCount; i++) g_device->GetTexture(i, &g_put[i]);
       if (kind == 2) { g_device->SetTexture(2, g_put[0]); g_device->SetTexture(0, texture); }
       g_device->SetTexture(1, h.texture);
-      g_device->SetPixelShader(g_ps[kind == 2 ? RELIEFLIT : g_fastRelief ? (g_body ? BODY : RELIEFFAST) : RELIEF]);
+      g_device->SetPixelShader(g_ps[kind == 2 ? RELIEFLIT : g_fastRelief ? (g_body ? BodyShader() : RELIEFFAST) : RELIEF]);
       const float size[4] = { (float)std::clamp<UINT>(std::max(d.Width, d.Height), 16, 512), 0, 0, 0 };
       if (g_fastRelief) { g_device->SetPixelShaderConstantF(62, size, 1); ReliefFog(); SetDetail(kind == 2); }
       // the trunk of a tree leans with it
@@ -618,7 +631,7 @@ static bool Rounded(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, bool indexe
   device->GetStreamSource(0, &vb, &offset, &stride);
   device->GetIndices(&ib);
   // the inside of a torn body can be seen
-  const bool torn = Round_Torn();
+  const bool torn = Round_Torn() || (g_body && (g_warm & 1));
   DWORD cull = D3DCULL_CCW;
   if (torn) { device->GetRenderState(D3DRS_CULLMODE, &cull); Hook_SetState(device, D3DRS_CULLMODE, D3DCULL_NONE); }
   const HRESULT hr = device->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, many, triangles, corners, D3DFMT_INDEX32, points, 32);
@@ -969,9 +982,10 @@ static DWORD WINAPI CompileSome(void*) {
   for (LONG i; (i = InterlockedIncrement(&g_nextCode)) < kAll;) {
     Code& c = g_code[i];
     if (SUCCEEDED(c.hr)) continue;
+    // level 3 needs more registers for the wounds than there are
     ID3DBlob* blob = nullptr, * errors = nullptr;
     const std::string& source = i < SHADERS ? g_source : g_vertexSource;
-    c.hr = g_compile(source.data(), source.size(), "zVisuals.hlsl", nullptr, nullptr, i < SHADERS ? kPixelShaders[i] : kVertexShaders[i - SHADERS], i == RELIEF ? "ps_2_a" : i < SHADERS ? "ps_3_0" : "vs_3_0", i < SHADERS && !strcmp(kPixelShaders[i], "PS_Body") ? D3DCOMPILE_OPTIMIZATION_LEVEL1 : D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &errors);
+    c.hr = g_compile(source.data(), source.size(), "zVisuals.hlsl", nullptr, nullptr, i < SHADERS ? kPixelShaders[i] : kVertexShaders[i - SHADERS], i == RELIEF ? "ps_2_a" : i < SHADERS ? "ps_3_0" : "vs_3_0", i == BODY ? D3DCOMPILE_OPTIMIZATION_LEVEL1 : D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &errors);
     if (SUCCEEDED(c.hr) && blob) c.bytes.assign((BYTE*)blob->GetBufferPointer(), (BYTE*)blob->GetBufferPointer() + blob->GetBufferSize());
     if (FAILED(c.hr) && errors) c.errors = (const char*)errors->GetBufferPointer();
     Drop(blob);

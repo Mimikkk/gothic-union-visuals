@@ -559,7 +559,9 @@ const std::vector<PieceCorner>& Wounds_Crystals() {
 // tests that are compared with each other always hit the same place
 static bool g_exact = false;
 // share: how much of the whole life this blow took
+struct HurtTime { LARGE_INTEGER t; HurtTime() { QueryPerformanceCounter(&t); } ~HurtTime() { if (!IsTest()) return; LARGE_INTEGER n, hz; QueryPerformanceCounter(&n); QueryPerformanceFrequency(&hz); Log("TEST hurt took %.2f ms", (n.QuadPart - t.QuadPart) * 1000.0 / hz.QuadPart); } };
 static void Hurt(oCNpc* npc, int kind, V3 from, float share, float high, const Touch* touch = nullptr, bool deadly = false) {
+  HurtTime time_;
   zCModel* model = npc->GetModel();
   if (!model) return;
   static std::vector<Skin> skin;
@@ -659,9 +661,32 @@ static void Hurt(oCNpc* npc, int kind, V3 from, float share, float high, const T
   w.heavy = std::clamp(share * 1.6f * (kind == BURN || kind == SHOCK || kind == FROST ? 1 : 1 - (kind == BLUNT ? 0.2f : 0.5f) * iron), 0.0f, 1.0f);
   w.born = GetTickCount64();
   const Bone& bone = bones[hit->bone];
+  // How thick the body is all along the wound, not only where it was hit: a cut that begins at the shoulder may run over the neck
   float thick = 60;
-  for (const Skin& s : skin) { if (Dot3(s.out, hit->out) > -0.2f) continue; const V3 d = s.at - hit->at; const float in = -Dot3(d, hit->out); if (in < 2 || in > thick) continue; const V3 r = d + hit->out * in; if (Dot3(r, r) < 100 * scale * scale) thick = in; }
-  w.cap = std::clamp(thick * (kind == BLUNT ? 0.50f : 0.42f), 1.5f, 10.0f);
+  {
+    std::vector<const Skin*> around;
+    const float wide2 = std::max(w.size * 0.9f, 8 * scale) * std::max(w.size * 0.9f, 8 * scale);
+    for (const Skin& s : skin) { const V3 d = s.at - hit->at; if (Dot3(s.out, hit->out) > 0.4f && Dot3(d, d) < wide2 && Dot3(d, hit->out) < 5 * scale) around.push_back(&s); }
+    std::vector<float> all;
+    const size_t step = around.size() / 24 + 1;
+    auto through = [&](V3 from) {
+      float t = 60;
+      for (const Skin& s : skin) { if (Dot3(s.out, hit->out) > -0.2f) continue; const V3 d = s.at - from; const float in = -Dot3(d, hit->out); if (in < 2 || in > t) continue; const V3 r = d + hit->out * in; if (Dot3(r, r) < 64 * scale * scale) t = in; }
+      return t;
+    };
+    all.push_back(through(hit->at));
+    for (size_t i = 0; i < around.size(); i += step) all.push_back(through(around[i]->at));
+    std::sort(all.begin(), all.end());
+    thick = all[all.size() / (kind == BLUNT ? 2 : 4)];
+  }
+  const char* const name = w.bone->protoNode ? w.bone->protoNode->nodeName.ToChar() : nullptr;
+  const bool head = name && (strstr(name, "HEAD") || (npc->IsHuman() && strstr(name, "NECK")));
+  const float stout = std::clamp((thick / scale - 14) / 16, 0.0f, 1.0f);
+  w.cap = std::clamp(thick * (kind == BLUNT ? (npc->IsHuman() ? 0.13f + 0.14f * stout : 0.26f + 0.10f * stout) : 0.18f + 0.24f * stout), 1.2f, kind == BLUNT ? (npc->IsHuman() ? 7.0f : 9.0f) : 10.0f);
+  if (head) w.cap = std::min(w.cap, (npc->IsHuman() ? 2.2f : 3.5f) * scale);
+  // on a neck or an arm a cut is short and narrow as well. slim: also later, when more blows widen it
+  auto slim = [&](const Wound& a) { return (a.kind == SLASH || a.kind == CLAW) && a.cap < 3.2f * scale; };
+  if (slim(w)) { w.heavy = std::min(w.heavy, 0.38f); w.size = std::min(w.size, 11 * scale); }
   // blows at the same place tear it open. So close to an old wound of the same kind there is no new one
   Wound* open = nullptr;
   float closest2 = 100 * scale * scale;
@@ -672,8 +697,8 @@ static void Hurt(oCNpc* npc, int kind, V3 from, float share, float high, const T
   if (kind != BURN && kind != FROST && kind != SHOCK) for (Wound& old : body.wounds) {
     if (old.kind == BURN || old.kind == FROST || old.kind == SHOCK || old.kind == STUMP) continue;
     const V3 off = Go(BoneOf(npc, model, old.bone), { old.at[0], old.at[1], old.at[2] }) - hit->at;
-    if (&old == open) { old.heavy = std::min(old.heavy + w.heavy * 0.75f, 1.0f); old.size = std::min(old.size * 1.10f, wide[old.kind] * scale * 1.6f); old.left = old.goal = std::max(old.left, 0.9f); }
-    else if (Dot3(off, off) < old.size * old.size * 0.8f) { old.heavy = std::min(old.heavy + w.heavy * 0.35f, 1.0f); old.size = std::min(old.size * 1.12f, wide[old.kind] * scale * 1.6f); }
+    if (&old == open) { old.heavy = std::min(old.heavy + w.heavy * 0.75f, 1.0f); old.size = std::min(old.size * 1.10f, wide[old.kind] * scale * 1.6f); old.left = old.goal = std::max(old.left, 0.9f); if (slim(old)) { old.heavy = std::min(old.heavy, 0.45f); old.size = std::min(old.size, 13 * scale); } }
+    else if (Dot3(off, off) < old.size * old.size * 0.8f) { old.heavy = std::min(old.heavy + w.heavy * 0.35f, 1.0f); old.size = std::min(old.size * 1.12f, wide[old.kind] * scale * 1.6f); if (slim(old)) { old.heavy = std::min(old.heavy, 0.45f); old.size = std::min(old.size, 13 * scale); } }
   }
   // a blade goes from one side down to the other
   const V3 side = Unit(Cross3({ 0, 1, 0 }, hit->out));
@@ -682,6 +707,8 @@ static void Hurt(oCNpc* npc, int kind, V3 from, float share, float high, const T
   V3 along = side * cosf(lean) + up * sinf(lean);
   // a cut runs where the way of the blade meets the skin
   if (touch && Dot3(touch->move, touch->move) > 0.5f) { const V3 cut2 = Cross3(Cross3(touch->b - touch->a, touch->move), hit->out); if (Dot3(cut2, cut2) > 1) along = Unit(cut2); }
+  // and a shaft leaves its own length
+  if (touch && kind == BLUNT) { V3 shaft = touch->b - touch->a; shaft = shaft - hit->out * Dot3(shaft, hit->out); if (Dot3(shaft, shaft) > 25) along = Unit(shaft); }
   // Fire and frost that go on make their wound larger, not new ones: there are at most three of a kind, and then the closest one takes it
   if (kind == BURN || kind == FROST) {
     Wound* near_ = nullptr;
@@ -707,7 +734,7 @@ static void Hurt(oCNpc* npc, int kind, V3 from, float share, float high, const T
   const V3 at = Back(bone, hit->at - V3{ bone.m[0][3], bone.m[1][3], bone.m[2][3] }), out = Unit(Back(bone, hit->out)), cut = Unit(Back(bone, along));
   memcpy(w.at, &at, 12); memcpy(w.out, &out, 12); memcpy(w.along, &cut, 12);
   // only a club moves the whole side of a body, a blade opens it: see Pit in Round.cpp
-  const float reach = std::max(w.size * 1.5f, 14 * scale), deep = body.dry ? 0 : std::min(kind == BLUNT ? w.size * 0.28f * (0.15f + 0.85f * w.heavy) : 0.5f + 0.4f * w.heavy, 4.0f);
+  const float reach = std::max(w.size * 1.5f, 14 * scale), deep = body.dry ? 0 : std::min(kind == BLUNT ? w.size * 0.28f * (0.15f + 0.85f * w.heavy) : 0.5f + 0.4f * w.heavy, std::min(4.0f, w.cap * 0.4f)) * (open ? 0.25f : 1.0f);
   if (kind == PIERCE && !body.dry) {
     Crystal c{};
     c.bone = hit->bone; c.shaft = true; c.length = 30 + 8 * Chance(); c.thick = 0.55f; c.seed = 1; c.born = w.born;
@@ -722,7 +749,8 @@ static void Hurt(oCNpc* npc, int kind, V3 from, float share, float high, const T
       if (!s.mesh) continue;
       const V3 d = s.at - hit->at;
       const float r = Dot3(d, d) / (reach * reach);
-      if (r >= 1 || Dot3(s.out, hit->out) < 0) continue;
+      // what is far in front of it is a hand or an arm
+      if (r >= 1 || Dot3(s.out, hit->out) < 0 || Dot3(d, hit->out) > 5 * scale) continue;
       const V3 push = hit->out * (-deep * (1 - r) * (1 - r));
       for (int i = 0; i < s.count; i++) {
         const int offset = s.first + i * 17;
