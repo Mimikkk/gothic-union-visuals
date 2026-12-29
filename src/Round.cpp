@@ -152,7 +152,8 @@ static float Jag(float x, float seed) { const float k = floorf(x / 2.4f), f = x 
 static float HalfWide(int kind, float heavy) { return kind == 4 ? (heavy < 0.14f ? 0.35f : 1.9f + 2.2f * heavy) : 0.35f + 4.4f * heavy + 4 * std::max(heavy - 0.55f, 0.0f); }
 // How far the skin goes in, in cm. x, y: along and across the cut. A blade opens a narrow furrow with edges that stand up, a club presses a soft dent
 static float Pit(int kind, float x, float y, float size, float heavy, float seed) {
-  if (kind == 2) { const float r2 = (x * x + y * y) / (size * size * 1.3f); return r2 < 1.7f ? Soft(1, 0.05f, r2) * std::min(1.0f + 26.0f * heavy, size * 0.55f) - Soft(0.7f, 1.15f, r2) * Soft(1.7f, 1.15f, r2) * (0.2f + 1.2f * heavy) : 0; }
+  if (kind == 3) { const float r = sqrtf(x * x + y * y) / size + (Jag(x * 0.45f, seed) + Jag(y * 0.45f, seed + 0.3f) - 1) * 0.22f; return Soft(0.85f, 0.50f, r) * (0.5f + 2.2f * heavy) * (0.35f + 0.8f * (Jag(x * 0.8f + y * 0.3f, seed + 0.1f) + Jag(y * 0.8f - x * 0.3f, seed + 0.6f)) * 0.8f); }
+  if (kind == 2) { const float u = x / (size * 1.20f), w = y / (size * 0.85f), r2 = u * u + w * w; return r2 < 1.7f ? Soft(1, 0.05f, r2) * std::min(2.0f + 11.0f * heavy, size * 0.55f) - Soft(0.7f, 1.15f, r2) * Soft(1.7f, 1.15f, r2) * (0.2f + 1.2f * heavy) : 0; }
   if (kind == 1) { const float r = sqrtf(x * x + y * y) / (1.2f + 0.8f * heavy); return std::max(1 - r, 0.0f) * (0.8f + 1.6f * heavy); }
   float lens, wide, away, most, flap = 0;
   if (kind == 5) {
@@ -191,13 +192,13 @@ static void Tear(IDirect3DDevice9* device) {
     const float (*o)[4] = g_wounds + i * 3;
     Hole h{};
     h.kind = (int)floorf(o[0][3]);
-    if (h.kind == 3 || h.kind == 6 || h.kind == 7) continue;
+    if (h.kind == 6 || h.kind == 7) continue;
     memcpy(h.at, o[0], 12); memcpy(h.out, o[1], 12); memcpy(h.along, o[2], 12);
     h.cap = g_wounds[30 + i / 4][i % 4];
     h.size = o[2][3]; h.seed = Frac(o[0][3]); h.heavy = floorf(o[1][3] / 1000) / 100;
     const float age = o[1][3] - 1000 * floorf(o[1][3] / 1000);
     h.shake = 1 + 0.9f * expf(-age * 6.5f) * cosf(age * 27);
-    h.reach = h.kind == 4 ? std::clamp(h.size * 0.42f, 5.0f, 17.0f) * 1.2f + 3 : h.size * 1.2f + 3;
+    h.reach = h.kind == 4 ? std::clamp(h.size * 0.42f, 5.0f, 17.0f) * 1.2f + 3 : h.kind == 2 ? h.size * 1.65f + 2 : h.kind == 3 ? h.size * 0.95f + 2 : h.size * 1.2f + 3;
     holes.push_back(h);
   }
   for (Hole& h : holes) for (int k = 0; k < 3; k++) h.over[k] = h.out[(k + 1) % 3] * h.along[(k + 2) % 3] - h.out[(k + 2) % 3] * h.along[(k + 1) % 3];
@@ -279,7 +280,7 @@ static void Tear(IDirect3DDevice9* device) {
         if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > h.reach * h.reach) continue;
         const float x = d[0] * h.along[0] + d[1] * h.along[1] + d[2] * h.along[2];
         const float y = d[0] * h.over[0] + d[1] * h.over[1] + d[2] * h.over[2], z = d[0] * h.out[0] + d[1] * h.out[1] + d[2] * h.out[2];
-        const float face = Soft(h.kind == 2 ? -0.4f : -0.05f, h.kind == 2 ? 0.45f : 0.35f, n[0] * h.out[0] + n[1] * h.out[1] + n[2] * h.out[2]) * Soft(h.reach, h.reach * 0.6f, fabsf(z)) * h.shake;
+        const float face = Soft(h.kind == 2 ? -0.4f : -0.05f, h.kind == 2 ? 0.45f : 0.35f, n[0] * h.out[0] + n[1] * h.out[1] + n[2] * h.out[2]) * Soft(h.reach, h.reach * 0.6f, fabsf(z)) * Soft(9, 4, z) * h.shake;
         near_++;
         if (face <= 0) continue;
         const float raw = Pit(h.kind, x, y, h.size, h.heavy, h.seed), in = Capped(raw, h.cap) * face, gx = (Pit(h.kind, x + 0.9f, y, h.size, h.heavy, h.seed) - raw) / 0.9f * face, gy = (Pit(h.kind, x, y + 0.9f, h.size, h.heavy, h.seed) - raw) / 0.9f * face;
