@@ -23,6 +23,7 @@
 #include "Marks.h"
 #include "Traces.h"
 #include "Dents.h"
+#include "Hang11.h"
 #include "Impact.h"
 #include "Life.h"
 
@@ -38,7 +39,8 @@ void Log(const char* format, ...) {
     GetModuleFileNameA(nullptr, exe, MAX_PATH);
     std::string s = exe;
     s = s.substr(0, s.find_last_of("/\\") + 1) + "zVisuals.log";
-    // one file for each start of the game
+    // one file for each start of the game, and that of the start before
+    MoveFileExA(s.c_str(), (s.substr(0, s.size() - 4) + "-before.log").c_str(), MOVEFILE_REPLACE_EXISTING);
     DeleteFileA(s.c_str());
     return s;
   }();
@@ -971,6 +973,9 @@ void __fastcall Render_h(void* self, void* edx) {
   ReadSettings();
   static bool on = g_wanted.on, held = false, roomMade = false;
   const bool down = (GetAsyncKeyState(VK_F8) & 0x8000) && GetActiveWindow();
+  static bool said = false;
+  if (Post_Is11() && ogame && ogame->GetGameWorld()) { Hang11_World(zSTRING(ogame->GetGameWorld()->GetWorldFilename()).ToChar()); oCNpc* const n = oCNpc::player ? oCNpc::player->GetFocusNpc() : nullptr; Hang11_Looking(n ? zSTRING(n->GetInstanceName()).ToChar() : ""); }
+  if (!said && Hang11_Careful() && screen) { said = true; screen->PrintTimedCX(600, zSTRING("zVisuals: the graphics card stopped last time. This start is slower and looks for the cause"), 9000, nullptr); }
   // without memory it cannot switch anything on, and says why
   if (down && !held && roomMade) { on = true; if (screen) screen->PrintTimedCX(600, zSTRING("zVisuals: waiting, the game is out of memory. A save and a restart help"), 4000, nullptr); }
   else if (down && !held) { on = !on; if (screen) screen->PrintTimedCX(600, zSTRING(on ? "zVisuals: on" : "zVisuals: off"), 1500, nullptr); }
@@ -1762,11 +1767,13 @@ bool Post11_MadeOf(const void* picture, bool body, float* relief) {
 void __fastcall ModelNext_h(zCModel*, void*);
 static auto Hook_ModelNext = Union::CreateHook((void*)At(0x005667F0, 0x00580900), &ModelNext_h, Union::HookType::Hook_Detours);
 static const void* g_modelNow = nullptr;
-void Post11_ModelsEnd() { if (g_modelNow) { Wounds_Names(g_modelNow); g_modelNow = nullptr; Post_Body(-1, nullptr, false); Post11_Body(0); } }
+static std::string WhoIs(const void* vob) { oCNpc* const n = vob ? zDYNAMIC_CAST<oCNpc>((zCVob*)vob) : nullptr; return n ? std::string(zSTRING(n->GetInstanceName()).ToChar()) : std::string(); }
+void Post11_ModelsEnd() { if (g_modelNow) { Hang11_Mark("person " + WhoIs(g_modelNow)); Wounds_Names(g_modelNow); g_modelNow = nullptr; Post_Body(-1, nullptr, false); Post11_Body(0); } }
 void __fastcall ModelNext_h(zCModel* model, void* edx) {
   Hook_ModelNext(model, edx);
   if (!Post_Is11() || !Post11_Solids()) return;
   Post11_ModelsEnd();
+  Hang11_Mark("the world with our materials");
   zCVob* const vob = model->homeVob;
   if (!vob || vob->type != zVOB_TYPE_NSC || g_set.relief <= 0) return;
   float wounds[64][4] = {}, person = 0;
@@ -1788,7 +1795,8 @@ void Post11_Names(const std::unordered_set<void*>& wanted, std::unordered_map<vo
   auto& list = zCTexture::classDef->objectList;
   auto surface = [](zCObject* o) { void* s = nullptr; ReadAt(&((zCTex_D3D*)o)->xtex_pddtex[0], &s, 4); return s; };
   if (first < 0) {
-    // memory is full of old pointers: the way that fits most often is the right one
+    // Memory is full of old pointers, so the way has to fit often. The surface of the next texture lies right behind this one and fits as often: with the one that fits
+    // most, each texture in a village of Archolos had the name of its neighbor, and paths showed walls. So it is the first of those that fit
     std::unordered_map<int, int> fits;
     int seen = 0;
     for (int i = 0; i < list.GetNum() && seen < 400; i++) {
@@ -1803,9 +1811,12 @@ void Post11_Names(const std::unordered_set<void*>& wanted, std::unordered_map<vo
       }
     }
     int best = 0;
-    for (auto& f : fits) if (f.second > best) { best = f.second; first = f.first >> 8; second = f.first & 255; }
-    if (best < 5) { first = -1; return; }
-    Log("GD3D11: textures found at %d, %d", first * 4, second * 4);
+    for (auto& f : fits) best = std::max(best, f.second);
+    if (best < 5) return;
+    int way = 1 << 30;
+    for (auto& f : fits) if (f.second * 2 >= best) way = std::min(way, f.first);
+    first = way >> 8; second = way & 255;
+    Log("GD3D11: textures found at %d, %d (%d of %d, most %d)", first * 4, second * 4, fits[way], seen, best);
   }
   for (int i = 0; i < list.GetNum(); i++) {
     void* const s = list[i] ? surface(list[i]) : nullptr;
