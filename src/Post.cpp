@@ -169,7 +169,8 @@ bool Post_HasRock() { return g_fastRelief && !g_is11 && !g_broken && g_device &&
 static IDirect3DTexture9* Loaded(const void* picture);
 IDirect3DTexture9* Post_TextureOf(const void* picture, IDirect3DTexture9** heights) {
   const auto it = g_pictures.find(picture);
-  if (it == g_pictures.end()) { if (g_is11) *heights = nullptr; return g_is11 ? Loaded(picture) : nullptr; }
+  // a part of a body without a known skin has a number instead of a picture (see g_keys in Wounds.cpp). There is nothing at that address
+  if (it == g_pictures.end()) { *heights = nullptr; return g_is11 && (size_t)picture > 0xFFFF ? Loaded(picture) : nullptr; }
   // the heights keep a reference on it. Without them it may be gone
   const auto h = g_heights.find(it->second);
   if (h == g_heights.end() || !h->second.source) { g_pictures.erase(it); return nullptr; }
