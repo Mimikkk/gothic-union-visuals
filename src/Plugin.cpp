@@ -154,7 +154,7 @@ static void TellWays() {
   oCNpc* hero = oCNpc::player;
   if (!on || g_testFrame != 40 || !hero || !hero->homeWorld || !hero->homeWorld->wayNet) return;
   int guard = 0;
-  for (auto* l = hero->homeWorld->wayNet->wplist.GetNextInList(); l && guard < 9000; l = l->GetNextInList(), guard++) {
+  for (auto* l = hero->homeWorld->wayNet->wplist.GetNextInList(); l && guard < 30000; l = l->GetNextInList(), guard++) {
     zCWaypoint* p = l->GetData();
     if (!p) continue;
     std::string to;
@@ -191,6 +191,7 @@ static bool PathCamera(zMAT4& m) {
   }
   const zVEC3 at = hero->GetPositionWorld();
   hero->showVisual = 0;
+  ogame->SetShowPlayerStatus(0);
   if (frames == 2 || hypotf(at[0] - v[0], at[2] - v[2]) > 1200) { zVEC3 to(v[0], v[1], v[2]); hero->ResetPos(to); }
   const float a = v[3] * 0.01745329f, down = v[4] * 0.01745329f, s = sinf(a), c = cosf(a), cd = cosf(down), sd = sinf(down);
   const float right[3] = { c, 0, -s }, ahead[3] = { s * cd, -sd, c * cd }, up[3] = { s * sd, cd, c * sd };
@@ -360,7 +361,7 @@ static bool SheetCamera(zMAT4& m) {
   if (in == 1 || in == each * 6 / 10 + 3) {
     std::vector<oCItem*> lost;
     int guard = 0;
-    for (auto* l = ogame->GetGameWorld()->voblist_items ? ogame->GetGameWorld()->voblist_items->GetNextInList() : nullptr; l && guard < 9000; l = l->GetNextInList(), guard++) if (oCItem* i = l->GetData()) { zVEC3 d = i->GetPositionWorld() - place; if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 700 * 700) lost.push_back(i); }
+    for (auto* l = ogame->GetGameWorld()->voblist_items ? ogame->GetGameWorld()->voblist_items->GetNextInList() : nullptr; l && guard < 30000; l = l->GetNextInList(), guard++) if (oCItem* i = l->GetData()) { zVEC3 d = i->GetPositionWorld() - place; if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 700 * 700) lost.push_back(i); }
     for (oCItem* i : lost) ogame->GetGameWorld()->RemoveVob(i);
   }
   // nothing to loot: that would glitter as well
