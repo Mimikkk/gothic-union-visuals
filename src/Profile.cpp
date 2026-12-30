@@ -3,6 +3,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include "Hang11.h"
 #include "Profile.h"
 #include "Visuals.h"
 
@@ -49,6 +50,7 @@ static void Collect(Picture& p) {
 }
 
 void Profile_Mark(const char* name) {
+  Hang11_Mark(name);
   if (!g_dev || !Profile_On()) return;
   Mark m{ name, nullptr, Clock() };
   if (FAILED(g_dev->CreateQuery(D3DQUERYTYPE_TIMESTAMP, &m.query))) return;

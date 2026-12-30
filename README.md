@@ -48,6 +48,7 @@ Tested with the GD3D11 of the Steam Workshop on an AMD card.
 - When the game runs low on memory the effects switch themselves off for a while, which makes crashes less likely.
 - Tested on one PC. Nobody has played through a whole game with it yet.
 - Something looks wrong? Open an issue with `System\zVisuals.log`.
+- "Device Removed" with GD3D11? `System\zVisuals-hang.txt` says what the graphics card was doing. Do the same once more: the second start is slower and finds the exact place. Then open an issue with that file.
 
 [All settings](docs/SETTINGS.md)
 

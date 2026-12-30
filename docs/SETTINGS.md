@@ -60,7 +60,10 @@ In the game: **F7**. In a file: `System\Gothic.ini`, section `[VISUALS]`, after 
 | `HitFeel` | The blade stops in the body, and whoever is hit gives way |
 | `Parry` | 1 = blades lock for a moment in a parry, and steel throws sparks. Off at first (0) |
 | `Shader` | 0 = only the light of the night |
+| `DriverThreads` | Only GD3D11. 1 = the driver of the graphics card may use threads of its own. AMD needs 0, that is why it is 0 at first |
 
 With GD3D11 these do nothing: `SunShadows` (only for beams and dust), `FireShadows`, `LampLight`, `ValleyFog`, `RockShape`, `RoundBodies`, `SmoothOverTime`, `RenderScale`. GD3D11 has its own shadows, lamps, fog and wind.
+
+When the graphics card stops with GD3D11 ("Device Removed"), `System\zVisuals-hang.txt` says what was drawn then. The next start is slower and finds the exact place.
 
 `System\zVisuals.hlsl`, if you put one there, replaces the built-in shader `src/Shader.hlsl`.

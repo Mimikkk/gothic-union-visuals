@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <vector>
 #include "Device11.h"
+#include "Hang11.h"
 #include "Post11.h"
 #include "Source11.h"
 #include "Visuals.h"
@@ -317,12 +318,14 @@ static void EndMaterials() {
 // our drawing, between two calls of GD3D11
 extern bool g_debug;
 static void TellErrors();
-static void Inside(ID3D11RenderTargetView* const* targets, int count, void (*draw)()) {
+static void Inside(ID3D11RenderTargetView* const* targets, int count, void (*draw)(), const char* before, const char* after) {
   if (g_debug) TellErrors();
+  Hang11_Mark(before);
   Device11::Enter(targets, count, g_depth, g_view);
   draw();
   if (g_debug) TellErrors();
   Device11::Leave();
+  Hang11_Mark(after);
 }
 // for tests: ZVISUALS_SKIP11 = 1 nothing of ours among the solid things, 2 no early part, 4 no water, 8 no late part
 static bool Skip11(int part) { static const int skip = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_SKIP11", v, sizeof(v)) > 0 ? atoi(v) : 0; }(); return (skip & part) != 0; }
@@ -332,26 +335,26 @@ static void EndSolid() {
   EndMaterials();
   ReadProjection();
   g_step = LIGHT;
-  if (!g_solidDone && g_projection[1] > 0) { g_solidDone = true; if (Skip11(1)) return; if (Tracing()) Log("TRACE ==== our things"); Inside(g_solid, 3, Post11_Solid); }
+  if (!g_solidDone && g_projection[1] > 0) { g_solidDone = true; if (Skip11(1)) return; if (Tracing()) Log("TRACE ==== our things"); Inside(g_solid, 3, Post11_Solid, "the world with our materials", "end of our solid things"); }
 }
 static void Early() {
   if (g_earlyDone || !g_picture) return;
   g_earlyDone = true;
   if (Tracing()) Log("TRACE ==== early");
-  if (g_projection[1] > 0 && !Skip11(2)) Inside(&g_picture, 1, Post11_Early);
+  if (g_projection[1] > 0 && !Skip11(2)) Inside(&g_picture, 1, Post11_Early, "GD3D11: shadows and light", "end of our early part");
 }
 static void EndWater() {
   if (!g_waterNow) return;
   g_waterNow = false;
   if (Tracing()) Log("TRACE ==== water");
-  if (g_projection[1] > 0 && g_picture && !Skip11(4)) Inside(&g_picture, 1, Post11_Water);
+  if (g_projection[1] > 0 && g_picture && !Skip11(4)) Inside(&g_picture, 1, Post11_Water, "GD3D11: water", "end of our water");
 }
 static void Late() {
   if (g_lateDone || !g_picture || !g_earlyDone) return;
   g_lateDone = true;
   g_step = DONE;
   if (Tracing()) Log("TRACE ==== late");
-  if (g_projection[1] > 0 && !Skip11(8)) Inside(&g_picture, 1, Post11_Last);
+  if (g_projection[1] > 0 && !Skip11(8)) Inside(&g_picture, 1, Post11_Last, "GD3D11: smoke, glass and lamps", "end of our late part");
 }
 
 static void OnTargets(UINT n, ID3D11RenderTargetView* const* t, ID3D11DepthStencilView* depth) {
@@ -367,6 +370,7 @@ static void OnTargets(UINT n, ID3D11RenderTargetView* const* t, ID3D11DepthStenc
     g_depthTexture = TextureOf(depth);
     g_width = d.Width; g_height = d.Height;
     g_view = { 0, 0, (float)d.Width, (float)d.Height, 0, 1 };
+    if (g_step == WAITING) Hang11_Mark("GD3D11: end of the last picture");
     g_step = SOLID;
   }
 }
@@ -513,7 +517,11 @@ static void TellErrors() {
 static HRESULT WINAPI CreateDevice_h(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE m, UINT f, const D3D_FEATURE_LEVEL* l, UINT n, UINT v, ID3D11Device** d, D3D_FEATURE_LEVEL* got, ID3D11DeviceContext** c) {
   // The driver of AMD works on several threads of its own. With our materials in between it gave up after some seconds (DXGI_ERROR_DRIVER_INTERNAL_ERROR, the card was
   // "removed"). Without those threads it does not
-  if (!GetEnvironmentVariableA("ZVISUALS_THREADS11", nullptr, 0)) f |= D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
+  // [VISUALS] DriverThreads=1 in Gothic.ini leaves them on. The settings of the game are not there yet, so the file is read directly
+  char ini[MAX_PATH] = {};
+  GetModuleFileNameA(nullptr, ini, MAX_PATH);
+  if (char* const end = strrchr(ini, '\\')) strcpy_s(end + 1, MAX_PATH - (end + 1 - ini), "Gothic.ini");
+  if (!GetEnvironmentVariableA("ZVISUALS_THREADS11", nullptr, 0) && !GetPrivateProfileIntA("VISUALS", "DriverThreads", 0, ini)) f |= D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
   // for tests: ZVISUALS_DEBUG11 writes down what Direct3D has to say
   g_debug = GetEnvironmentVariableA("ZVISUALS_DEBUG11", nullptr, 0) > 0;
   if (g_debug) f |= D3D11_CREATE_DEVICE_DEBUG;
@@ -545,6 +553,7 @@ IDirect3DDevice9* Post11_Device() {
   { int n[12] = {}; for (auto& p : g_purpose) n[p.second]++; Log("GD3D11: %d + %d for materials, %d for bodies, %d for what they carry", n[MATERIAL], n[MATERIAL_CUT], n[BODY_VS], n[NODE_VS]); }
   if (!sun) { Log("!!! this GD3D11 is not known: no shader"); return nullptr; }
   Attach();
+  Hang11_Start(g_device, g_context);
   return Device11::Make(g_device, g_context);
 }
 
@@ -564,6 +573,7 @@ void Post11_Begin() {
   if (!g_context) return;
   Watch11("begin");
   g_frame++;
+  Hang11_Picture(g_frame, g_width, g_height);
   Attach();
   g_step = WAITING;
   g_solidDone = g_earlyDone = g_lateDone = g_waterNow = false;
