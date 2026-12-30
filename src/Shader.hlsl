@@ -1530,6 +1530,8 @@ float4 Center : register(c72);
 float4 OldCenter : register(c73);
 sampler Around : register(s3);
 float2 Round(float3 d) { return float2(atan2(d.x, d.z) / 6.2831853 + 0.5, (d.y + 0.5) / 1.5); }
+// This map is made from the one before. A color that is no number would stay in it forever, and things that mirror it would get black
+float3 Sane(float3 c) { return float3(c.r >= 0 && c.r < 60000 ? c.r : 0, c.g >= 0 && c.g < 60000 ? c.g : 0, c.b >= 0 && c.b < 60000 ? c.b : 0); }
 float4 PS_Around(float2 t : TEXCOORD0) : COLOR {
   float y = t.y * 1.5 - 0.5, turn = (t.x - 0.5) * 6.2831853, flat_ = sqrt(max(1 - y * y, 0)), s, c;
   sincos(turn, s, c);
@@ -1555,7 +1557,7 @@ float4 PS_Around(float2 t : TEXCOORD0) : COLOR {
   }
   if (seen) {
     float3 now = tex2Dlod(Picture, float4(at, 0, 0)).rgb;
-    return float4(old.a == 0 ? now : lerp(old.rgb, now, 0.35), far_);
+    return float4(Sane(old.a == 0 ? now : lerp(Sane(old.rgb), Sane(now), 0.35)), far_);
   }
   // from its neighbours, first those at the same height
   [branch] if (old.a == 0) {

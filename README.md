@@ -9,6 +9,7 @@ Light, weather, water and plants for *Gothic I*, *Gothic II: Night of the Raven*
 - Clouds, sea waves, waterfalls, puddles after rain
 - Grass, ferns, leaves, trees that move in the wind
 - Stone, walls and ground with depth
+- Wounds where a weapon hits: cuts, holes, burns and frost
 - Gothic I: the whole map can be seen, and the magic barrier stays in the sky
 
 **F7** opens the settings, with a slider for each effect and one for the hour of the day, and buttons for the weather. **F8** switches everything off and on.
@@ -17,7 +18,7 @@ Light, weather, water and plants for *Gothic I*, *Gothic II: Night of the Raven*
 
 ## Install
 
-1. Choose the renderer **Vulkan DXVK 1.10.3** of GLegacyAltRenderer (`Renderer = 5` in `legacyaltrenderer.ini`). With GD3D11 you only get brighter nights, wind and colors.
+1. Choose a renderer. **Vulkan DXVK 1.10.3** of GLegacyAltRenderer (`Renderer = 5` in `legacyaltrenderer.ini`) shows everything. **GD3D11** shows most of it, see [below](#with-gd3d11).
 2. Close the game and unpack the package from the [latest release](https://github.com/Mimikkk/gothic-union-visuals/releases/latest) or [Nexus Mods](https://www.nexusmods.com/gothic2/mods/194) into its folder.
 
 | Game | Package |
@@ -27,6 +28,16 @@ Light, weather, water and plants for *Gothic I*, *Gothic II: Night of the Raven*
 | Gothic I 1.08k_mod with Union | `-Gothic1.zip` |
 
 To uninstall, delete `System\Autorun\zVisuals.dll`. Saves do not change.
+
+## With GD3D11
+
+Since 0.12. Materials, wounds, water, clouds, grass, shade in corners, light of the surroundings, beams of light and the colors work as with DXVK.
+
+These stay with GD3D11, which has its own: shadows, light of the sun and of lamps, fog and wind.
+
+These are missing: waterfalls, shadows of fires, rocks and people with a finer shape (wounds are painted on, but do not dent the body), `SmoothOverTime` and `RenderScale`.
+
+Tested with the GD3D11 of the Steam Workshop on an AMD card.
 
 ## Good to know
 

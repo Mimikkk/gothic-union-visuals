@@ -42,6 +42,19 @@ In the game: **F7**. In a file: `System\Gothic.ini`, section `[VISUALS]`, after 
 | `RockShape` | Cliffs, walls, roofs and planks are not flat any more. Their surface follows their texture by a few centimeters |
 | `Grass` | Grass on the ground, in the color of the ground. It moves with the wind, and bends away from feet and from items that lie there. Ferns, flowers, broad leaves and nettles stand between it |
 | `GroundCover` | Small stones and leaves on the ground, rubble at the foot of rocks, and leaves that fall in forests |
+| `RenderScale` | Below 100 the world has fewer pixels and is made sharp again: more frames. At least 50 |
+| `ContactShadows` | Belts, hilts and blades of grass throw shadows |
+| `ValleyFog` | Fog lies in low places, smoke in rooms, and lamps light them |
+| `Waves` | Open waves, and rings that run away from swimmers and rain |
+| `Clutter` | Ferns, bushes, mushrooms, ivy, reeds, dripstone, footprints |
+| `Life` | Butterflies, dragonflies, birds, fish and flies |
+| `GroundShape` | Meadows, sand and paths have bumps and hollows |
+| `RoundBodies` | People, animals and trunks close by lose their corners |
+| `Materials` | Steel, leather, wood and wet stone shine in their own way |
+| `Skin` | Light goes a little way into skin, and shines around the edges of people |
+| `Wounds` | Blows leave wounds, fire burns and cold freezes |
 | `Shader` | 0 = only the light of the night |
+
+With GD3D11 these do nothing: `SunShadows` (only for beams and dust), `FireShadows`, `LampLight`, `ValleyFog`, `RockShape`, `GroundShape`, `RoundBodies`, `SmoothOverTime`, `RenderScale`. GD3D11 has its own shadows, lamps, fog and wind.
 
 `System\zVisuals.hlsl`, if you put one there, replaces the built-in shader `src/Shader.hlsl`.

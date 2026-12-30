@@ -124,6 +124,8 @@ zCSkyControler_Outdoor* Sky() {
 float g_sunWay[3] = {};
 // 1 = the sun is up, less for the moon
 static float g_sunLight = 0;
+// GD3D11 has a sky of its own and leaves those of the game as they come out of the memory: any numbers at all, or none, and then the whole picture is black
+static bool IsWay(const zVEC3& v) { const float l = v[0] * v[0] + v[1] * v[1] + v[2] * v[2]; return l > 0.9f && l < 1.1f; }
 Sun SunNow(zCCamera& camera, float halfWidth, float halfHeight) {
   Sun s{};
   s.night = 1;
@@ -137,6 +139,8 @@ Sun SunNow(zCCamera& camera, float halfWidth, float halfHeight) {
     const float turn = ((sky->masterTime - 0.3f) * 1.25f + (i == 0 ? 0.5f : 0.0f)) * 6.2831853f;
     // around the axis, against the clock
     zVEC3 axis = planet.rotAxis, p = planet.pos;
+    // (the same in all three games)
+    if (!IsWay(axis) || !IsWay(p)) { axis = zVEC3(1, 0, 0); p = i == 0 ? zVEC3(-0.514496f, 0, 0.857493f) : zVEC3(-0.351123f, 0, 0.936329f); }
     axis.Normalize();
     p.Normalize();
     const float c = cosf(-turn), k = sinf(-turn), along = axis[0] * p[0] + axis[1] * p[1] + axis[2] * p[2];

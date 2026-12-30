@@ -97,6 +97,8 @@ namespace ENGINE {
   const int kWetSize = 128;
   const float kWetStep = 100;
   bool Scene_WetMap(const float at[3], float sea, float lake, unsigned char* out, float corner[2]);
+  // Is this water (zCPolygon) the sea? It need not be flat: around Archolos it goes down more than a metre from the shore. What hangs together with it is the sea
+  bool Scene_IsSea(const void* polygon);
   // is this water that falls
   bool Scene_IsFall(void* polygon);
   bool Scene_IsSplash(void* polygon);
