@@ -231,8 +231,7 @@ static void PrepareMaterials() {
   }
   if (g_frame % 300 == 0) for (auto it = g_known.begin(); it != g_known.end();) if (g_frame - it->second.seen > 1800) { Drop(it->second.texture); Drop(it->second.buffer[0]); Drop(it->second.buffer[1]); it = g_known.erase(it); } else ++it;
 }
-// GD3D11 binds three textures, a shader and a buffer for each material. Ours take their places in the same calls: with calls of our own in between, a few hundred
-// in each picture, the driver of AMD gave up (the card was "removed")
+// GD3D11 binds three textures, a shader and a buffer for each material. Ours take their places in the same calls
 static ID3D11PixelShader* g_actual = nullptr;
 static ID3D11ShaderResourceView* g_theirViews[3] = {};
 static ID3D11Buffer* g_theirBuffer = nullptr, * g_actualBuffer = nullptr;
@@ -510,6 +509,8 @@ static void TellErrors() {
   queue->ClearStoredMessages();
 }
 static HRESULT WINAPI CreateDevice_h(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE m, UINT f, const D3D_FEATURE_LEVEL* l, UINT n, UINT v, ID3D11Device** d, D3D_FEATURE_LEVEL* got, ID3D11DeviceContext** c) {
+  // The driver of AMD works on several threads of its own. With our materials in between it gave up after some seconds (DXGI_ERROR_DRIVER_INTERNAL_ERROR, the card was
+  // "removed"). Without those threads it does not
   if (!GetEnvironmentVariableA("ZVISUALS_THREADS11", nullptr, 0)) f |= D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
   // for tests: ZVISUALS_DEBUG11 writes down what Direct3D has to say
   g_debug = GetEnvironmentVariableA("ZVISUALS_DEBUG11", nullptr, 0) > 0;

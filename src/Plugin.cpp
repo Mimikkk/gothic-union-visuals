@@ -10,6 +10,7 @@
 #include <ZenGin/zGothicAPI.h>
 #include "Engine.h"
 #include <algorithm>
+#include <fstream>
 #include <intrin.h>
 #include <cmath>
 #include <cstdio>
@@ -147,9 +148,59 @@ static int Film() {
   }();
   return film;
 }
+// ZVISUALS_WAYS: all places of the way net and what they are tied to, into the log. A flight of the camera is planned with them
+static void TellWays() {
+  static const bool on = GetEnvironmentVariableA("ZVISUALS_WAYS", nullptr, 0) > 0;
+  oCNpc* hero = oCNpc::player;
+  if (!on || g_testFrame != 40 || !hero || !hero->homeWorld || !hero->homeWorld->wayNet) return;
+  int guard = 0;
+  for (auto* l = hero->homeWorld->wayNet->wplist.GetNextInList(); l && guard < 9000; l = l->GetNextInList(), guard++) {
+    zCWaypoint* p = l->GetData();
+    if (!p) continue;
+    std::string to;
+    int many = 0;
+    for (auto* w = p->wayList.GetNextInList(); w && many < 16; w = w->GetNextInList(), many++) if (zCWay* way = w->GetData()) { zCWaypoint* q = way->left == p ? way->right : way->left; if (q) to += std::string(" ") + q->name.ToChar(); }
+    Log("WAY %s %.0f %.0f %.0f :%s", p->name.ToChar(), p->pos[0], p->pos[1], p->pos[2], to.c_str());
+  }
+}
+// ZVISUALS_PATH=<file>: a flight. Each line is a tenth of a second: x y z, yaw and pitch in degrees. The hero goes along below, so that there is life around
+static bool PathCamera(zMAT4& m) {
+  struct Key { float v[5]; };
+  static const std::vector<Key> keys = [] {
+    std::vector<Key> all;
+    char path[MAX_PATH] = {};
+    if (GetEnvironmentVariableA("ZVISUALS_PATH", path, sizeof(path) - 1)) { std::ifstream in(path); Key k; while (in >> k.v[0] >> k.v[1] >> k.v[2] >> k.v[3] >> k.v[4]) all.push_back(k); }
+    return all;
+  }();
+  oCNpc* hero = oCNpc::player;
+  if (keys.size() < 4 || !hero) return false;
+  static LARGE_INTEGER start{}, second{};
+  static int frames = 0;
+  LARGE_INTEGER now;
+  QueryPerformanceCounter(&now);
+  // the place needs a moment until all of it is there
+  if (frames++ < 150) { start = now; QueryPerformanceFrequency(&second); }
+  if (frames == 151) Log("TEST flight begins");
+  const float t = std::min((now.QuadPart - start.QuadPart) * 10.0f / second.QuadPart, keys.size() - 3.001f);
+  const int i = (int)t;
+  const float f = t - i;
+  float v[5];
+  for (int k = 0; k < 5; k++) {
+    const float a = keys[i].v[k], b = keys[i + 1].v[k], c = keys[i + 2].v[k], d = keys[i + 3].v[k];
+    v[k] = b + 0.5f * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)));
+  }
+  const zVEC3 at = hero->GetPositionWorld();
+  hero->showVisual = 0;
+  if (frames == 2 || hypotf(at[0] - v[0], at[2] - v[2]) > 1200) { zVEC3 to(v[0], v[1], v[2]); hero->ResetPos(to); }
+  const float a = v[3] * 0.01745329f, down = v[4] * 0.01745329f, s = sinf(a), c = cosf(a), cd = cosf(down), sd = sinf(down);
+  const float right[3] = { c, 0, -s }, ahead[3] = { s * cd, -sd, c * cd }, up[3] = { s * sd, cd, c * sd };
+  for (int k = 0; k < 3; k++) { m[k][0] = right[k]; m[k][1] = up[k]; m[k][2] = ahead[k]; m[k][3] = v[k]; }
+  return true;
+}
 // A camera of its own, the same in every film: behind the place where the player stands, turning slowly.
 // ZVISUALS_LOOK=20,180 = where to look in each place, in degrees. Without it: once around
 static void FilmCamera(zMAT4& m) {
+  if (PathCamera(m)) return;
   static std::vector<float> look = [] {
     char v[128] = {};
     GetEnvironmentVariableA("ZVISUALS_LOOK", v, sizeof(v) - 1);
@@ -739,7 +790,7 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   }
   zMAT4 seen{};
   zCVob* const still = !eyes && TestHour() >= 0 && ogame && world == ogame->GetGameWorld() ? camera.connectedVob : nullptr;
-  if (still) { seen = still->trafoObjToWorld; GoTest(); GoFlat(); StillCamera(still->trafoObjToWorld); WoundCamera(still->trafoObjToWorld); }
+  if (still) { seen = still->trafoObjToWorld; GoTest(); GoFlat(); TellWays(); StillCamera(still->trafoObjToWorld); WoundCamera(still->trafoObjToWorld); }
   struct Back { zCVob* v; zMAT4& m; ~Back() { if (v) v->trafoObjToWorld = m; } } back{ still, seen };
   const bool ours = g_set.shader && ogame && world == ogame->GetGameWorld();
   if (ours) {
@@ -848,19 +899,11 @@ static void DrawWater(zCRnd_D3D* renderer, void* edx, const View& eye, const Sun
   int& drawn = *(int*)At(0x008CE928, 0x0099AA7C);
   auto& bucket = renderer->xd3d_alphaSortBucket;
   // 0 = no water, 1 = a lake, a pond or a river, 2 = the sea. The sea has one height and never the texture of a swamp
-  static std::unordered_map<zCTexture*, bool> swamps;
-  static unsigned world = 0;
-  if (world != Scene_Known()) { world = Scene_Known(); swamps.clear(); }
   auto kind = [&](zCRndAlphaSortObject* o) {
     if (*(void***)o != kWorldPoly) return 0;
     const zCPolygon* p = ((WorldPoly*)o)->poly;
     if (!p || !p->material || p->material->matGroup != zMAT_GROUP_WATER) return 0;
-    if (!p->vertex || p->polyNumVert < 1 || fabsf(p->vertex[0]->position[1] - place.sea[3]) > 100) return 1;
-    zCTexture* texture = p->material->texture;
-    const auto known = swamps.find(texture);
-    if (known != swamps.end()) return known->second ? 1 : 2;
-    const zSTRING name = texture ? texture->GetObjectName() : zSTRING("");
-    return (swamps[texture] = name.ToChar() && strstr(name.ToChar(), "SWAMP")) ? 1 : 2;
+    return Scene_IsSea(p) ? 2 : 1;
   };
   auto isWater = [&](zCRndAlphaSortObject* o) { return kind(o) != 0; };
   // water that falls has been drawn already, better than the game does it
@@ -880,6 +923,16 @@ static void DrawWater(zCRnd_D3D* renderer, void* edx, const View& eye, const Sun
       all++;
       if (*(void***)o == kWorldPoly) { polys++; auto* p = ((WorldPoly*)o)->poly; if (p && p->material) { groups[p->material->matGroup & 7]++; if (names.size() < 150 && p->material->texture && names.find(p->material->texture->GetObjectName().ToChar()) == std::string::npos) names += std::string(" ") + p->material->texture->GetObjectName().ToChar(); } }
     }
+    std::unordered_map<std::string, int> near_;
+    for (auto* o : bucket) for (; o; o = o->nextSortObject) if (const int what = kind(o)) {
+      auto* p = ((WorldPoly*)o)->poly;
+      float lo = 1e9f, hi = -1e9f, away = 1e9f;
+      for (int k = 0; k < p->polyNumVert; k++) { const auto& v = p->vertex[k]->position; lo = std::min(lo, v[1]); hi = std::max(hi, v[1]); away = std::min(away, hypotf(v[0] - place.world[0][3], v[2] - place.world[2][3])); }
+      if (away > 6000) continue;
+      char s[160]; sprintf(s, "kind %d, height %.0f to %.0f, normal %.2f, %s, alpha %d %d", what, lo, hi, p->polyPlane.normal[1], p->material->texture ? p->material->texture->GetObjectName().ToChar() : "-", p->material->color.alpha, (int)p->material->rndAlphaBlendFunc);
+      near_[s]++;
+    }
+    for (auto& n : near_) Log("TEST water near: %d of %s", n.second, n.first.c_str());
     Log("TEST see-through: %d, of the world %d (%d waiting, %d drawn), water %d, groups %d %d %d %d %d %d %d,%s", all, polys, waiting, drawn, water, groups[0], groups[1], groups[2], groups[3], groups[4], groups[5], groups[6], names.c_str());
   }
   // the height of the nearest lake, for its wet shore

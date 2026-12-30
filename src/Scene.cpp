@@ -25,7 +25,33 @@ float Scene_Sea() { return Scene_World() ? g_sea : -1e6f; }
 // distance, which are left out
 static unsigned g_number = 0;
 unsigned Scene_Known() { return g_number; }
-static std::unordered_set<const void*> g_worldPictures;
+static std::unordered_set<const void*> g_worldPictures, g_seaPolygons;
+bool Scene_IsSea(const void* polygon) { return g_seaPolygons.count(polygon) != 0; }
+static void FindSea(const std::vector<zCPolygon*>& all) {
+  g_seaPolygons.clear();
+  if (g_sea < -1e5f) return;
+  std::unordered_map<zCTexture*, bool> swamps;
+  std::unordered_map<const void*, std::vector<zCPolygon*>> around;
+  std::vector<zCPolygon*> open;
+  for (zCPolygon* p : all) {
+    if (!p->material || p->material->matGroup != zMAT_GROUP_WATER || p->polyNumVert < 3 || !p->vertex) continue;
+    zCTexture* const t = p->material->texture;
+    auto known = swamps.find(t);
+    if (known == swamps.end()) { const zSTRING name = t ? t->GetObjectName() : zSTRING(""); known = swamps.emplace(t, name.ToChar() && strstr(name.ToChar(), "SWAMP")).first; }
+    if (known->second) continue;
+    float far_ = 0;
+    for (int k = 0; k < p->polyNumVert; k++) far_ = std::max(far_, fabsf(p->vertex[k]->position[1] - g_sea));
+    if (far_ > 400) continue;
+    for (int k = 0; k < p->polyNumVert; k++) around[p->vertex[k]].push_back(p);
+    if (fabsf(p->vertex[0]->position[1] - g_sea) <= 100 && g_seaPolygons.insert(p).second) open.push_back(p);
+  }
+  // (only what is nearly flat: a river that comes down to the shore is none)
+  while (!open.empty()) {
+    zCPolygon* const p = open.back();
+    open.pop_back();
+    for (int k = 0; k < p->polyNumVert; k++) for (zCPolygon* q : around[p->vertex[k]]) if (fabsf(q->polyPlane.normal[1]) > 0.985f && g_seaPolygons.insert(q).second) open.push_back(q);
+  }
+}
 unsigned Scene_World() {
   static zCBspLeaf* known = nullptr;
   static int count = 0;
@@ -68,6 +94,7 @@ unsigned Scene_World() {
     for (zCPolygon* p : all) if (p->material && p->material->matGroup == zMAT_GROUP_WATER && p->polyNumVert > 2 && p->vertex && fabsf(p->polyPlane.normal[1]) > 0.95f && fabsf(p->vertex[0]->position[1] - g_sea) < 13) { const double a = p->GetArea(); sum += a * p->vertex[0]->position[1]; area += a; }
     if (area > 0) g_sea = (float)(sum / area);
   }
+  FindSea(all);
   g_worldPictures.clear();
   for (zCPolygon* p : all) if (p->material && p->material->texture) g_worldPictures.insert(p->material->texture);
   g_waters.clear();
@@ -295,7 +322,7 @@ float Scene_Lake(const float at[3], float sea, float* seaAway, float* lakeAway) 
       }
       away = sqrtf(away);
       const float y = p->vertex[0]->position[1];
-      if (fabsf(y - sea) <= 100) nearestSea = std::min(nearestSea, away);
+      if (Scene_IsSea(p) || fabsf(y - sea) <= 100) nearestSea = std::min(nearestSea, away);
       else if (away < nearest) { nearest = away; lake = y; }
     }
   }
@@ -316,7 +343,7 @@ bool Scene_WetMap(const float at[3], float sea, float lake, unsigned char* out, 
   for (auto& cell : g_waters) for (zCPolygon* p : cell.second) {
     if (fabsf(p->polyPlane.normal[1]) < 0.95f) continue;
     const float y = p->vertex[0]->position[1];
-    const bool is[2] = { fabsf(y - sea) < 100, fabsf(y - lake) < 15 };
+    const bool is[2] = { Scene_IsSea(p) || fabsf(y - sea) < 100, fabsf(y - lake) < 15 };
     if (!is[0] && !is[1]) continue;
     float lo[2] = { 1e9f, 1e9f }, hi[2] = { -1e9f, -1e9f };
     for (int k = 0; k < p->polyNumVert; k++) for (int c = 0; c < 2; c++) { const float v = (p->vertex[k]->position[c * 2] - corner[c]) / kWetStep; lo[c] = std::min(lo[c], v); hi[c] = std::max(hi[c], v); }
