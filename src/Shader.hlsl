@@ -66,6 +66,10 @@ sampler Soft : register(s1);
 float4 Earlier[3] : register(c67);
 // x, y: how far this picture has been moved, in parts of the screen, z: how much of the pictures before stays, w: their view, width / height
 float4 Steady : register(c70);
+// people and animals nearby: the middle of each, half of its size, and how far it went since the picture before
+float4 MoverAt[8] : register(c200);
+float4 MoverHalf[8] : register(c208);
+float4 MoverWay[8] : register(c216);
 // x: with smoothing over time the noise is another one in each picture, and the mean of many has none left
 float4 Frame : register(c71);
 // one pixel: how bright the picture is, as an eye that needs a moment to get used to it
@@ -281,20 +285,20 @@ float4 PS_Corner(float2 t : TEXCOORD0) : COLOR {
   float turn = Even(t / Pixel.xy) * 6.2831853;
   float close = 0, wide = 0;
   float3 back = 0;
-  for (int i = 0; i < 10; i++) {
+  for (int i = 0; i < 8; i++) {
     float s, c;
     sincos(turn + i * 2.3999632, s, c);
     // 30 cm around the place
-    float2 q = t + float2(c, s) * flat_ * min(30 / (z * View.w * 2), 0.06) * ((i + 0.7) / 10);
+    float2 q = t + float2(c, s) * flat_ * min(30 / (z * View.w * 2), 0.06) * ((i + 0.7) / 8);
     float3 v = Place(q, tex2Dlod(Picture, float4(q, 0, 0)).a) - p;
     float l = max(length(v), 0.01);
     close += saturate(dot(v, n) / l - 0.08 - 0.4 / l) * saturate(1.4 - l / 32);
   }
-  for (int j = 0; j < 20; j++) {
+  for (int j = 0; j < 14; j++) {
     float s, c;
     sincos(turn + 1.3 + j * 2.3999632, s, c);
     // up to six meters
-    float r = sqrt((j + 0.6) / 20);
+    float r = sqrt((j + 0.6) / 14);
     float2 q = t + float2(c, s) * flat_ * min(600 / (z * View.w * 2), 0.42) * r * r * r;
     float4 there = tex2Dlod(Picture, float4(q, 0, 0));
     float3 v = Place(q, there.a) - p;
@@ -306,8 +310,8 @@ float4 PS_Corner(float2 t : TEXCOORD0) : COLOR {
   }
   // far away the fog takes over
   float seen = saturate(1.6 - z / 6000) * Clear(z);
-  float shade = (1 - saturate(close / 10 * 3.9) * 0.88) * (1 - saturate(wide / 20 * 2.4) * 0.65);
-  return float4(back / 20 * 4.4 * seen, lerp(1, shade, seen));
+  float shade = (1 - saturate(close / 8 * 3.9) * 0.88) * (1 - saturate(wide / 14 * 2.4) * 0.65);
+  return float4(back / 14 * 4.4 * seen, lerp(1, shade, seen));
 }
 
 // smooths along one direction, but not across edges
@@ -385,26 +389,34 @@ float4 PS_Steady(float2 t : TEXCOORD0) : COLOR {
   float4 keep = float4(now, min(z, 60000));
   [branch] if (Steady.z <= 0) return keep;
   // where was it in the picture before?
-  float3 w = ToWorld(Place(from - Steady.xy, z)) + float3(World[0].w - Earlier[0].w, World[1].w - Earlier[1].w, World[2].w - Earlier[2].w);
+  float3 w = ToWorld(Place(from - Steady.xy, z));
+  // who walks takes its place along, and its limbs move on their own: there the pictures before count for little, or the ground shows through
+  float alive = 0;
+  float3 went = 0;
+  [branch] if (z < 3000) for (int j = 0; j < 8; j++) {
+    float3 in_ = MoverHalf[j].xyz - abs(w - MoverAt[j].xyz);
+    if (min(in_.x, min(in_.y, in_.z)) > 0) { alive = 1; went = MoverWay[j].xyz; }
+  }
+  w += float3(World[0].w - Earlier[0].w, World[1].w - Earlier[1].w, World[2].w - Earlier[2].w) - went;
   float3 p = Earlier[0].xyz * w.x + Earlier[1].xyz * w.y + Earlier[2].xyz * w.z;
   // what the pictures before never saw: the mean of its surrounding, or a stripe of noise would run along the edges
   float4 fresh = float4(lerp(now, max(FromYcc(mean / 9), 0), 0.6), keep.a);
   // leaves and grass sway: what they looked like a moment ago is still right
-  float plants = saturate((Far(farthest) - Far(nearest)) / (Far(nearest) * 0.05 + 12) - 0.3) * (Sky(nearest) ? 0 : 1);
+  float plants = saturate((Far(farthest) - Far(nearest)) / (Far(nearest) * 0.05 + 12) - 0.3) * (Sky(nearest) ? 0 : 1) * (1 - alive);
   float2 was = t + OnScreen(p) - (from - Steady.xy);
   [branch] if (p.z < 1 || any(was < 0) || any(was > 1)) return fresh;
   float4 there = tex2Dlod(Soft, float4(was, 0, 0));
   float3 old = ToYcc(SharpHistory(was));
   // only colors that are possible here now: otherwise whoever walks away would leave a shadow behind
   mean /= 9;
-  float3 wide = sqrt(max(square / 9 - mean * mean, 0)) * (1 + 0.5 * plants) + 0.002;
+  float3 wide = sqrt(max(square / 9 - mean * mean, 0)) * (1 + 0.5 * plants - 0.35 * alive) + 0.002;
   float3 off = old - mean, part = abs(off) / wide;
   float most = max(part.x, max(part.y, part.z));
   if (most > 1) old = mean + off / most;
   // something else was there before
   float same = saturate(1.25 - abs(there.a - min(p.z, 60000)) / (min(p.z, 60000) * 0.06 + 25));
   float move = length((was - t) / Pixel.xy);
-  float stay = Steady.z * lerp(lerp(0.25, 0.60, max(plants, 1 - saturate(move / 6))), 1, same) * lerp(1, 0.80, saturate(move / 20)) * lerp(1, 0.55, saturate((move - 30) / 90)) * lerp(1, 0.93, saturate(most - 1));
+  float stay = Steady.z * lerp(1, 0.50, alive) * lerp(lerp(0.25, 0.60, max(plants, 1 - saturate(move / 6))), 1, same) * lerp(1, 0.80, saturate(move / 20)) * lerp(1, 0.55, saturate((move - 30) / 90)) * lerp(1, 0.93, saturate(most - 1));
   // bright single pixels must not win
   float a = stay / (1 + old.x), b = (1 - stay) / (1 + m.x);
   return float4(max(FromYcc((old * a + m * b) / (a + b)), 0), keep.a);
@@ -611,8 +623,171 @@ float Gust(float2 at) {
   return lerp(0.28, 1.25, smoothstep(0.28, 0.74, g)) * (1 + 0.7 * Clouds.y);
 }
 
+// ================================================================ ground that changes its shape, and fire in the grass: see Dents.cpp
+// Field: r = bumps are pressed flat, g = lifted in cm, b = grass is down or cut, a = loose soil. Burn: r = burnt, g = glows, b = dry
+#ifdef VERTEX
+float4 FieldSet : register(c126);
+float4 DentShift : register(c127);
+sampler FieldMap : register(s2);
+sampler BurnMap : register(s3);
+#else
+float4 FieldSet : register(c180);
+// x: which map is drawn, y: 1 = the ground itself has not been lifted
+float4 DentSet : register(c181);
+sampler FieldMap : register(s6);
+sampler FineMap : register(s7);
+sampler BurnMap : register(s8);
+#endif
+float2 InField(float2 w) { return (w - FieldSet.xy) * FieldSet.z + 0.5; }
+float4 FieldAt(float2 w) { float2 t = InField(w), e = abs(t - 0.5); return tex2Dlod(FieldMap, float4(t, 0, 0)) * step(max(e.x, e.y), 0.492) * FieldSet.w; }
+float4 BurnAt(float2 w) { float2 t = InField(w), e = abs(t - 0.5); return tex2Dlod(BurnMap, float4(t, 0, 0)) * step(max(e.x, e.y), 0.492) * FieldSet.w; }
+#ifdef VERTEX
+void VS_Dent(float2 at : POSITION, float4 q : TEXCOORD0, float4 how : TEXCOORD1, float4 more : TEXCOORD2, out float4 o : POSITION, out float4 q2 : TEXCOORD0, out float4 how2 : TEXCOORD1, out float4 more2 : TEXCOORD2) {
+  float2 t = (at - FieldSet.xy) * FieldSet.z * 2;
+  o = float4(t.x + DentShift.x, -t.y + DentShift.y, 0.5, 1);
+  q2 = q; how2 = how; more2 = more;
+}
+#else
+float4 PS_Dent(float4 q : TEXCOORD0, float4 how : TEXCOORD1, float4 more : TEXCOORD2) : COLOR {
+  float2 cm = q.xy, k = cm / q.zw, w = more.zw;
+  float l = length(k), kind = floor(how.x + 0.5), strong = how.y, seed = how.z;
+  float2 way = k / max(l, 0.001);
+  [branch] if (DentSet.x > 1.5) {
+    // a square of the fire, with torn edges
+    float a = saturate((0.86 - l + ((Noises(w / 13).x - 0.5) * 0.95 + (Noises(w / 5).y - 0.5) * 0.35) * saturate((1 - l) * 5)) * 2.6);
+    return float4(how.yzw, more.y) * a;
+  }
+  float flat_ = 0, high = 0, down = 0, loose = 0, press = 0, ridge = 0;
+  [branch] if (kind == 0) {
+    // a crater: the floor stays where it was, a wall of earth around it rises, and what was thrown out lies in rays
+    float lobes = Noises(way * 1.7 + seed * 131).x, fine = Noises(way * 4.6 + seed * 71).y, rays = Noises(way * 8.5 + seed * 53).x, clod = Noises(cm / 6.5 + seed * 40).x, clod2 = Noises(cm / 15 + seed * 20).y;
+    float rr = 0.50 * (0.84 + 0.32 * lobes), t = l / rr, far_ = saturate((1 - l) / (1 - rr));
+    float rim = t < 1 ? smoothstep(0.42, 1, t) : far_ * far_;
+    high = rim * (0.45 + 0.85 * fine) * (0.80 + 0.40 * clod2) * more.x;
+    flat_ = 1 - smoothstep(0.9, 1.3, t);
+    down = saturate(2.4 - t * 1.05 + (fine - 0.5));
+    loose = saturate(max(1.55 - t, (rays - 0.42) * 2.6 * far_) + (clod - 0.5) * 0.5);
+    ridge = clod * clod * clod * 5.5 * saturate(loose * 1.6) * saturate(t * 2);
+  }
+  else if (kind == 1) {
+    // a furrow: pressed in, with earth thrown up on both sides, more on one
+    float wide = q.z / 4, taper = smoothstep(0, 0.42, 1 - abs(k.y) - 0.34 * Noises(cm / 5.5 + seed * 17).y), x = cm.x + (Noises(float2(cm.y / 13, seed * 50)).x - 0.5) * wide * 1.4, s = abs(x) / wide, crumb = Noises(cm / 3.1 + seed * 30).x;
+    press = saturate(1 - s * s) * taper * more.y;
+    ridge = exp(-pow((s - 1.55) / 0.60, 2)) * (x * (seed - 0.5) > 0 ? 1 : 0.5) * taper * (0.45 + 1.0 * crumb) * more.x;
+    loose = max(smoothstep(3.4, 1.0, s + crumb * 1.3), 0.7 * smoothstep(3.0, 1.9, s + crumb * 0.7)) * taper * saturate(0.15 + more.y / 3);
+    down = saturate((4.0 - s) * 1.6) * saturate(taper * 1.6);
+    flat_ = down * 0.4;
+  }
+  else if (kind == 2) {
+    float sole = length((k - float2(0, 0.26)) / float2(0.62, 0.52)), heel = length((k - float2(0, -0.56)) / float2(0.50, 0.27)), d = min(sole, heel), in_ = 1 - smoothstep(0.76, 1.0, d);
+    press = in_ * more.y * (0.85 + 0.3 * Noises(cm / 2.2 + seed * 9).x);
+    ridge = smoothstep(0.86, 1.04, d) * (1 - smoothstep(1.06, 1.36, d)) * (0.5 + 0.8 * Noises(cm / 3.7 + seed * 30).y) * more.x;
+    flat_ = in_ * 0.8; down = saturate(1.6 - d) * 0.25; loose = in_ * 0.30;
+  }
+  else if (kind == 3) {
+    // where somebody fell: flat, with a low torn edge
+    float l2 = l + (Noises(way * 1.9 + seed * 70).x - 0.5) * 0.34 + (Noises(cm / 11 + seed * 11).x - 0.5) * 0.14, edge = exp(-pow((l2 - 0.80) / 0.11, 2));
+    flat_ = 1 - smoothstep(0.62, 0.88, l2);
+    down = 1 - smoothstep(0.74, 1.0, l2);
+    high = edge * (0.4 + 0.9 * Noises(way * 4 + seed * 33).y) * more.x;
+    loose = saturate(edge * 0.75 + flat_ * 0.22 * Noises(cm / 7).x);
+    ridge = edge * Noises(cm / 4.1).x * 1.6;
+  }
+  else if (kind == 4) {
+    down = saturate((1 - max(abs(k.x), abs(k.y)) + 0.35 * (Noises(cm / 9 + seed * 30).x - 0.5)) * 4);
+    loose = down * 0.10;
+  }
+  else if (kind == 7) {
+    // trampled in a fight. more.x: how much. The limits are torn by noise
+    // turned and bent, or this noise has straight streaks along the axes of the world
+    float2 w2 = float2(w.x * 0.788 - w.y * 0.616, w.x * 0.616 + w.y * 0.788) + (Noises(w / 23 + 3) - 0.5) * 26 + (Noises(w / 8.7 + 5) - 0.5) * 8;
+    float a = Noises(w2 / 37).x * 0.55 + Noises(float2(w2.x * 0.6 - w2.y * 0.8, w2.x * 0.8 + w2.y * 0.6) / 29 + 11).y * 0.45, b = Noises(w2 / 11 + 7).y * 0.5 + Noises(w / 13.7 + 2).x * 0.5, c = Noises(w / 4.3).x, from_ = saturate(more.x * 5), t = more.x + ((a - 0.5) * 0.95 + (b - 0.5) * 0.36) * from_;
+    down = smoothstep(0.10, 0.42, t) * saturate(more.x * 8) * 0.40;
+    // where nobody has walked there is nothing, or the squares of the grid show as straight edges
+    loose = smoothstep(0.46, 0.74, t + (c - 0.5) * 0.16) * from_ * 0.40;
+    float torn = smoothstep(0.72, 1.0, t) * from_;
+    flat_ = down * 0.5;
+    press = loose * (1.1 + 1.5 * smoothstep(0.60, 0.35, b));
+    ridge = (torn * c * c * 5.0 + loose * (1 - loose) * 4 * c * 2.2) * smoothstep(0.38, 0.60, b);
+  }
+  else {
+    // pushed outwards by force: grass lies flat, and the ground is scraped in rays
+    float ray = Noises(way * 11 + seed * 91).x, ray2 = Noises(way * 26 + seed * 17).y, ring = smoothstep(0.06, 0.30, l) * smoothstep(1, 0.55, l + (Noises(way * 3 + seed * 41).x - 0.5) * 0.4);
+    down = smoothstep(1, 0.70, l + (ray - 0.5) * 0.3);
+    float broken = smoothstep(0.30, 0.62, Noises(cm / 24 + seed * 7).x * 0.7 + Noises(cm / 9 + seed * 3).y * 0.4) * smoothstep(0.16, 0.42, l);
+    float scrape = smoothstep(0.55, 0.85, ray * 0.55 + ray2 * 0.55) * ring * broken;
+    press = scrape * more.y; loose = saturate(scrape * 1.1 + ring * 0.30 * Noises(cm / 8).x);
+    ridge = smoothstep(0.30, 0.50, ray * 0.55 + ray2 * 0.55) * (1 - scrape) * ring * broken * more.x * Noises(cm / 5).x;
+    flat_ = ring * 0.5;
+  }
+  return DentSet.x < 0.5 ? float4(flat_, high, down, loose) * strong : float4(press, ridge, 0, 8) * strong / 8;
+}
+float RidgeAt(float2 t) { float2 s = tex2Dlod(FineMap, float4(t, 0, 0)).rg; return (s.y - s.x) * 8; }
+// what has been thrown up, scraped and burnt gets its own color, light and shadow
+float4 DentFeet[8] : register(c110);
+float4 PS_Soil(float2 t : TEXCOORD0) : COLOR {
+  float d = Raw(t);
+  clip(Sky(d) ? -1 : 1);
+  float z = Far(d);
+  float3 p = Place(t, z), w = ToWorld(p) + float3(World[0].w, World[1].w, World[2].w);
+  float2 u = InField(w.xz), e = abs(u - 0.5);
+  clip(0.490 - max(e.x, e.y));
+  float4 f = tex2Dlod(FieldMap, float4(u, 0, 0)), b = tex2Dlod(BurnMap, float4(u, 0, 0)), s = tex2Dlod(FineMap, float4(u, 0, 0));
+  clip(f.g * 0.2 + f.a + b.r + b.g + b.b + s.r + s.g - 0.012);
+  float3 n = ToWorld(Surface(t, Pixel.xy, z, p));
+  float up_ = smoothstep(0.20, 0.55, n.y);
+  [unroll] for (int i = 0; i < 8; i++) { float2 v = w.xz - DentFeet[i].xz; if (DentFeet[i].w > 1 && dot(v, v) < DentFeet[i].w * DentFeet[i].w && w.y < DentFeet[i].y + 260 && w.y > DentFeet[i].y + (n.y < 0.80 ? 5 : 7 + 0.30 * length(v))) up_ = 0; }
+  clip(up_ - 0.02);
+  float3 c = tex2D(Picture, t).rgb, was = c;
+  float l = dot(c, kLight);
+  // the slope of what is too small for the mesh
+  float wide = max(1.6, z * View.w * Pixel.y * 2.2), step_ = wide * FieldSet.z;
+  float2 slope = float2(RidgeAt(u + float2(step_, 0)) - RidgeAt(u - float2(step_, 0)), RidgeAt(u + float2(0, step_)) - RidgeAt(u - float2(0, step_))) / (2 * wide);
+  if (DentSet.y > 0) { float g = 6 * FieldSet.z; slope += float2(tex2Dlod(FieldMap, float4(u + float2(g, 0), 0, 0)).g - tex2Dlod(FieldMap, float4(u - float2(g, 0), 0, 0)).g, tex2Dlod(FieldMap, float4(u + float2(0, g), 0, 0)).g - tex2Dlod(FieldMap, float4(u - float2(0, g), 0, 0)).g) / 12; }
+  float3 bent = normalize(n - float3(slope.x, 0, slope.y) * 1.7), sun = normalize(ToWorld(SunWay.xyz) + float3(0, 0.0001, 0));
+  float direct = saturate(Clouds.w) * saturate(sun.y * 5) * (1 - 0.8 * Clouds.y), here = f.g + RidgeAt(u), low = length(sun.xz);
+  float relit = (0.50 + 0.12 * bent.y + direct * saturate(dot(bent, sun))) / (0.50 + 0.12 * n.y + direct * saturate(dot(n, sun)));
+  // towards the sun: is there something higher?
+  float shade = 0, far_ = 2.4;
+  float2 ahead = sun.xz / max(low, 0.05);
+  [unroll] for (int k = 0; k < 7; k++) {
+    float2 v = u + ahead * far_ * FieldSet.z;
+    shade = max(shade, (tex2Dlod(FieldMap, float4(v, 0, 0)).g + RidgeAt(v) - here - far_ * sun.y / max(low, 0.05)) / (0.9 + far_ * 0.10));
+    far_ *= 1.62;
+  }
+  relit *= 1 - 0.52 * saturate(shade) * direct;
+  // hollows see less of the sky
+  float around = 0;
+  [unroll] for (int j = 0; j < 4; j++) { float2 v = float2(j == 0 ? 1 : j == 1 ? -1 : 0, j == 2 ? 1 : j == 3 ? -1 : 0); around += tex2Dlod(FieldMap, float4(u + v * 26 * FieldSet.z, 0, 0)).g * 0.11 + RidgeAt(u + v * 5 * FieldSet.z) * 0.25; }
+  relit *= 1 - 0.40 * saturate((around - f.g * 0.44 - RidgeAt(u)) / 4.5);
+  float2 grain = Noises(w.xz / 2.6 + w.y * 0.1), clod = Noises(w.xz / 9.5);
+  // earth from below: brown, darker because it is damp, and rough
+  float3 soil = l * float3(1.12, 0.92, 0.70) * (0.50 + 0.42 * grain.x + 0.24 * clod.x);
+  c = lerp(c, soil, saturate(f.a * 1.25 + (grain.y - 0.5) * 0.5 * f.a) * 0.90);
+  // burnt: the picture of the ground stays below the soot, and grey ash lies on it
+  float char_ = saturate(b.r + (clod.y - 0.5) * 0.55 * b.r + (grain.x - 0.5) * 0.35 * b.r), ash = smoothstep(0.42, 0.66, Noises(w.xz / 38).x * 0.45 + clod.x * 0.35 + grain.y * 0.24) * smoothstep(0.35, 0.8, b.r) * (1 - b.g);
+  float3 soot = l * lerp(float3(0.68, 0.64, 0.58), float3(0.27, 0.25, 0.235), smoothstep(0.18, 0.75, char_));
+  soot = lerp(soot, (0.30 + 0.75 * l) * float3(0.62, 0.59, 0.54) * dot(max(Above.rgb, 0.15), kLight) * 1.2, ash * 0.55);
+  c = lerp(c, l * float3(1.20, 1.02, 0.62), b.b * 0.45 * (1 - char_));
+  c = lerp(c, soot, smoothstep(0.03, 0.22, char_));
+  // pressed earth is dark and damp
+  c *= 1 - 0.50 * saturate(s.r * 8 / 3.0) * float3(0.90, 1.0, 1.12);
+  c *= lerp(1, clamp(relit, 0.30, 1.75), up_);
+  // in the shadow of a body earth is dark, but never a hole. Soot may be black
+  c = max(c, was * float3(0.46, 0.40, 0.33) * (0.8 + 0.4 * grain.x) * (1 - char_));
+  float coal = smoothstep(0.74 - 0.10 * saturate(b.g * 1.6 - 0.8), 0.86, grain.y * 0.55 + clod.y * 0.50 + 0.10 * sin(Above.w * (4 + 5 * grain.x) + clod.x * 30)) * saturate(b.g * 1.5) * saturate(1.3 - l * 3.5);
+  c += float3(1.0, 0.27, 0.045) * coal * 0.95;
+  return float4(max(lerp(was, c, up_), 0), 1);
+}
+#endif
+
 // Grass: two crossed cards for each tuft. x: how far it reaches, y: how high it is
 float4 GrassSet : register(c48);
+// burnt or pushed aside: see Marks_Grass. A place with its radius, then: gone, pushed, -, is there one
+float4 Hurt[8] : register(c128);
+float4 HurtHow[8] : register(c136);
+// frozen places: x, z, radius, how much
+float4 Cold[4] : register(c144);
 // x: how strongly the ground is lifted, see VS_Ground
 float4 Lifted : register(c93);
 // what it is made of: 0 stone, 1 soil, 2 wood, 3 cloth and leather, 4 metal, 5 bark. How strong that is, how much moss grows, shadows of the relief on itself
@@ -631,38 +806,74 @@ float3 InShade(float light) { return 1; }
 #else
 float3 InShade(float light) { return lerp(max(GrassLight[0].rgb, GrassLight[1].rgb * GrassLight[0].w), GrassLight[1].rgb, light); }
 #endif
-void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 c : TEXCOORD1) {
+void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 c : TEXCOORD1, out float4 fire : TEXCOORD2, out float3 red : TEXCOORD3) {
   float3 eye = float3(World[0].w, World[1].w, World[2].w);
   // see GrassCorner in Grass.cpp. The corners go around the card: bottom left, top left, top right, bottom right
   float code = floor(pack.b * 255 + 0.5), kind = floor(code / 4), corner = code - kind * 4, angle = pack.r * 6.2831853;
   float3 k = float3(corner < 1.5 ? -1 : 1, corner > 0.5 && corner < 2.5 ? 1 : 0, pack.g);
   float chance = frac(k.z * 13.7);
   // the farther, the fewer: each tuft has its own distance where it sinks into the ground
-  float away = length(root.xyz - eye), small = saturate((1 - away / (GrassSet.x * (chance > 0.52 ? 0.48 + 1.08 * (chance - 0.52) : 0.32 + 0.45 * chance))) * 4);
+  float away = length(root.xyz - eye), u_ = saturate((chance - 0.52) / 0.48), own_ = chance > 0.52 ? lerp(GrassSet.w * 0.556, GrassSet.x, u_ * u_) : GrassSet.w * (0.40 + 0.30 * chance),
+    small = saturate((1 - away / (own_ * (kind > 3.5 ? 0.55 : 1))) * 7);
   // meadows are not even: high here, low there
   float2 q = root.xz / 520;
   float patch_ = 0.5 + 0.5 * sin(q.x + 1.7 * sin(q.y * 0.7)) * sin(q.y * 1.3 + 1.1 * sin(q.x * 0.9));
   // meadows in the distance: few wide tufts, and only where the fine grass has ended
   float wide_ = pack.a > 0.5 ? 1 : 0;
-  if (wide_ > 0) small = saturate((away - GrassSet.x * 0.55) / 1200) * saturate((1 - away / (20500 * (0.6 + 0.4 * chance))) * 4);
+  if (wide_ > 0) small = saturate((away - GrassSet.x * 0.50) / 2000) * saturate((1 - away / (GrassSet.w * 2.28 * (0.6 + 0.4 * chance))) * 4);
   float high = (1 + 0.45 * wide_) * (kind == 1 ? 72 : kind == 2 ? 50 : kind == 3 ? 58 : kind == 4 ? 84 : kind == 5 ? 60 : kind == 6 ? 56 : kind == 7 ? 98 : 50) * (kind > 3.5 ? lerp(0.45, 1.25, k.z) : lerp(0.48, 1.30, k.z)) * lerp(0.60, 1.25, patch_) * GrassSet.y * small * (1 - 0.38 * GrassSet.z), wide = high * (0.56 + 1.5 * wide_);
+  // the few that are left in the distance are wider
+  float spread = (1 - wide_) * saturate((away - 1800) / max(GrassSet.x * 0.7 - 1800, 1000));
+  wide *= 1 + 1.6 * spread;
+  high *= 1 + 0.35 * spread;
   float s, co;
   sincos(angle, s, co);
   float3 w = root.xyz + float3(co, 0, s) * k.x * wide;
   // the wind runs over it in waves, and gusts come and go
   float gust = Gust(root.xz);
   float wave = (sin(Above.w * 1.7 + root.x / 210 + root.z / 330) * 0.6 + sin(Above.w * 3.9 + root.x / 90 + k.z * 6) * 0.22) * gust;
-  float2 lean = kWind * (wave * 0.20 + 0.42 * gust - 0.08) + (float2(k.z, frac(k.z * 5.7)) - 0.5) * 0.35;
+  float cold = 0;
+  [unroll] for (int m = 0; m < 4; m++) cold = max(cold, Cold[m].w * smoothstep(1.0, 0.72, length(root.xz - Cold[m].xy) / Cold[m].z + 0.35 * (frac(k.z * 23.1) - 0.5)));
+  float2 lean = kWind * (wave * 0.20 + 0.42 * gust - 0.08) * (1 - 0.92 * cold) + (float2(k.z, frac(k.z * 5.7)) - 0.5) * 0.35;
   // whoever walks through it treads it down and to the side
   float flat_ = 0;
+  float2 away_ = 0;
   for (int i = 0; i < 24; i++) {
     float2 d = root.xz - Feet[i].xz;
     float l = length(d), near = Feet[i].w > 1 ? saturate(1 - l / Feet[i].w) * step(abs(root.y - Feet[i].y), 120) : 0;
+    if (near > flat_) away_ = d / max(l, 1) * near;
     lean += d / max(l, 1) * near * 1.1;
     flat_ = max(flat_, near);
   }
-  high *= 1 - 0.72 * flat_;
-  w.xz += lean * high * k.y * k.y;
+  float4 dent = FieldAt(root.xz), burn = BurnAt(root.xz);
+  root.y += dent.g;
+  float down = saturate(dent.b) * (chance < 0.80 ? 1 : 0.35);
+  [branch] if (HurtHow[0].w > 0) for (int j = 0; j < 8; j++) {
+    float2 d = root.xz - Hurt[j].xz;
+    float l = length(d), near = HurtHow[j].w * saturate(1.25 - l / max(Hurt[j].w, 1)) * step(abs(root.y - Hurt[j].y), 130);
+    lean += d / max(l, 1) * near * HurtHow[j].y * 1.6;
+  }
+  // what is pressed down lies on its side, away from where it was pressed, and does not get shorter
+  float2 slope = float2(FieldAt(root.xz - float2(14, 0)).b - FieldAt(root.xz + float2(14, 0)).b, FieldAt(root.xz - float2(0, 14)).b - FieldAt(root.xz + float2(0, 14)).b), aside = float2(frac(root.x * 0.137 + root.z * 0.071), frac(root.z * 0.119 - root.x * 0.053)) - 0.5;
+  slope = normalize(slope * 2.5 + aside + 0.001);
+  float2 lies = (away_ + slope * down) * high * 0.80;
+  // both cards of a tuft turn until they lie on each other, and get narrower: otherwise a cross would lie there
+  float lying = smoothstep(0.15, 0.75, down);
+  float2 axis_ = float2(co, s), over_ = float2(slope.y, -slope.x);
+  over_ *= dot(over_, axis_) < 0 ? -1 : 1;
+  w.xz += (normalize(lerp(axis_, over_, lying) + 0.0001) * (1 - 0.62 * lying) - axis_) * k.x * wide;
+  // half of them do not survive that at all
+  high *= 1 - step(chance, 0.82) * smoothstep(0.42, 0.74, down);
+  red = float3(burn.a, frac(k.z * 17.3), cold);
+  lies *= 1 - 0.95 * smoothstep(0.45, 0.80, dent.a);
+  high *= 1 - 0.55 * flat_;
+  high *= (1 - 0.86 * down) * (1 - 0.95 * smoothstep(0.45, 0.80, dent.a));
+  // burnt from the tip down. Some stalks stay, black and bent
+  float stays = chance > 0.6 ? 0.30 : 0.60;
+  lean += (float2(frac(k.z * 9.1), frac(k.z * 3.3)) - 0.5) * 1.1 * burn.r * (1 - 0.6 * down);
+  high *= 1 - 0.18 * smoothstep(0.55, 1, burn.r);
+  fire = float4(burn.rgb, 1 - stays * saturate(burn.r * 1.25));
+  w.xz += lean * high * k.y * k.y + lies * k.y;
   w.y += high * k.y * (1 - 0.18 * dot(lean, lean)) - 2;
   float3 p = FromWorld(w - eye);
   float A = View.y / (View.y - View.x);
@@ -688,12 +899,33 @@ void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0
   c.a = pow(saturate(dot(normalize(p), SunWay.xyz)), 3);
 #endif
 }
-float4 PS_Grass(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float2 at : VPOS) : COLOR {
+float4 PS_Grass(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float4 fire : TEXCOORD2, float3 red : TEXCOORD3, float2 at : VPOS) : COLOR {
   float4 g = tex2D(Picture, t.xy);
+  // the line where it burns wanders down each blade
+  float torn = frac(t.x * 23.7 + floor(t.x * 40) * 0.37), line_ = fire.w + (torn - 0.5) * 0.22 * saturate(fire.x * 3);
+  [branch] if (fire.x > 0.01) clip(line_ - t.z);
+  // the foot of a tuft has no straight edge: some blades begin a little higher
+  g.a *= saturate((t.z - 0.13 * frac(sin(floor(t.x * 90) * 91.7) * 437.5)) * 14 + 0.25);
   clip(g.a - lerp(0.42, lerp(0.22, 0.62, Even(at)), Frame.y));
   // light from behind shines through the thin upper half
   // ears: not too yellow
   if (g.r > g.g * 1.05) g.rgb = lerp(g.rgb, dot(g.rgb, kLight), 0.35);
+  float bare = dot(g.rgb, kLight), black = saturate(fire.x * 1.6 + (fire.x > 0.01 ? saturate(1 - (line_ - t.z) * 5) : 0)), hot = fire.y * (fire.x < 0.97 ? saturate(1 - (line_ - t.z) * 9) : 0) * step(0.01, fire.x);
+  // blood: drops and short runs on some of the blades, the green shows through. In a pool their feet stand in it
+  float blade = frac(sin(floor(t.x * 70) * 12.9 + red.y * 78.2) * 437.5), run = frac(t.z * 2.3 + blade * 9);
+  float hit = saturate(red.x * 1.35), wet = smoothstep(1 - 0.80 * hit, 1.10 - 0.80 * hit, blade) * smoothstep(0.10, 0.30, run) * smoothstep(1.0, 0.78, run) * saturate(red.x * 4);
+  // the closer to the middle, the more of a blade
+  wet = max(wet, smoothstep(0.55, 1.0, red.x) * smoothstep(0.95, 0.35, t.z + 0.4 * (blade - 0.5)));
+  // it darkens the blade, and the blade stays what it is
+  g.rgb = lerp(g.rgb, bare * float3(0.98, 0.085, 0.07), wet * 0.92);
+  // frost sits on the tips
+  float white = red.z * smoothstep(0.02, 0.42, t.z + 0.30 * (blade - 0.5));
+  g.rgb = lerp(lerp(g.rgb, dot(g.rgb, kLight), 0.45 * red.z), float3(0.66, 0.74, 0.80) * (0.62 + 0.9 * dot(g.rgb, kLight)), white * 0.92);
+  c.rgb = lerp(c.rgb, dot(c.rgb, kLight), red.z * 0.8);
+  g.rgb = lerp(g.rgb, bare * float3(1.38, 1.12, 0.60), saturate(fire.z + fire.x * 2) * 0.75);
+  g.rgb = lerp(g.rgb, bare * 0.17 + 0.006, black);
+  c.rgb = lerp(c.rgb, dot(c.rgb, kLight), black);
+  g.rgb += float3(1.5, 0.52, 0.10) * hot;
 #ifdef GBUFFER
   // a meadow as a whole looks up
   SolidNormal = FromWorld(float3(0, 1, 0));
@@ -718,6 +950,9 @@ void VS_Litter(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLOR
   w = at.xyz;
   // the ground below may have been lifted a little, see VS_Ground: things on it go up as well
   w.y += Lifted.x * 3.5 * (Noises(w.xz / 205).x * 0.60 + Noises(w.xz / 83 + 9.3).x * 0.40) * saturate((3000 - away) / 800);
+  float4 dent = FieldAt(at.xz);
+  float burnt = BurnAt(at.xz).r;
+  w.y += dent.g - 26 * smoothstep(0.55, 0.85, dent.a);
   float3 p = FromWorld(w - eye);
   float A = View.y / (View.y - View.x);
   // (never leave out single corners: the triangle would reach over half of the screen)
@@ -731,6 +966,7 @@ void VS_Litter(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLOR
   c.rgb = tone.rgb * 1.15;
   t.z = (what.b > 0.5 ? 1 : 0) + tone.a * 0.49;
 #endif
+  c.rgb = lerp(c.rgb, dot(c.rgb, kLight) * 0.30, saturate(burnt * 1.2));
 }
 // Leaves on their way down. They fill a box around the camera that moves along without being seen, as the dust does. y: how much forest there is
 void VS_Falling(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLOR2, float4 tone : COLOR0, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 c : TEXCOORD1, out float3 w : TEXCOORD2, out float3 n : TEXCOORD3) {
@@ -803,6 +1039,7 @@ float Hash1(float x) { return frac(sin(x * 12.9898 + 0.7) * 43758.5453); }
 void VS_Clutter(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLOR2, float4 tone : COLOR0, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 c : TEXCOORD1, out float3 w : TEXCOORD2, out float4 n : TEXCOORD3) {
   float3 eye = float3(World[0].w, World[1].w, World[2].w);
   float kind = floor(what.b * 255 + 0.5), time = Above.w, own = what.a;
+  float burnt = 0, gore = 0, rime = 0;
   bool gone = false;
   w = at.xyz;
   n = float4(turned.rgb * 2 - 1, 0);
@@ -842,6 +1079,12 @@ void VS_Clutter(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLO
       w.xz += d / max(l, 1) * near * 34 * turned.a;
       w.y -= near * 18 * turned.a;
     }
+    float4 dent = FieldAt(at.xz);
+    float4 took = BurnAt(at.xz);
+    burnt = took.r; gore = took.a * (0.45 + 0.55 * frac(own * 31.7));
+    [unroll] for (int m = 0; m < 4; m++) rime = max(rime, Cold[m].w * smoothstep(1.0, 0.72, length(at.xz - Cold[m].xy) / Cold[m].z + 0.35 * (frac(own * 23.1) - 0.5)));
+    w.y += dent.g - dent.b * 24 * turned.a - 45 * smoothstep(0.55, 0.85, dent.a) - burnt * 22 * turned.a;
+    w.xz += (float2(own, frac(own * 7.3)) - 0.5) * 30 * turned.a * burnt;
   }
   float3 p = FromWorld(w - eye);
   float A = View.y / (View.y - View.x), away = length(p);
@@ -850,7 +1093,12 @@ void VS_Clutter(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLO
   t = float4(what.rg * 2 - 1, kind, away);
   float3 light = InShade(tone.a);
   float3 plain = tone.rgb;
-  if (kind > 0.5 && kind < 4.5) { plain = lerp(plain, dot(plain, kLight) * float3(1.16, 1.0, 0.52), 0.55) * lerp(float3(1.12, 0.94, 0.75), float3(0.92, 1.02, 0.92), 0.5 + 0.5 * sin(at.x / 430 + 1.3 * sin(at.z / 370))); plain = lerp(plain, float3(0.30, 0.17, 0.06) * (0.7 + 0.6 * own), 0.75 * step(0.88, frac(own * 9.7))); }
+  if (kind > 0.5 && kind < 4.5) { plain = lerp(plain, dot(plain, kLight) * float3(1.16, 1.0, 0.52), 0.55) * lerp(float3(1.12, 0.94, 0.75), float3(0.92, 1.02, 0.92), 0.5 + 0.5 * sin(at.x / 430 + 1.3 * sin(at.z / 370))); plain = lerp(plain, float3(0.135, 0.098, 0.052) * (0.7 + 0.6 * own), 0.75 * step(0.88, frac(own * 9.7))); }
+  // ferns: as dark as the grass that they stand in
+  if (kind == 1) plain = lerp(plain, dot(plain, kLight), 0.22) * 0.60;
+  plain = lerp(plain, dot(plain, kLight) * float3(0.98, 0.085, 0.07), saturate(gore * 0.85));
+  plain = lerp(plain, float3(0.62, 0.70, 0.76) * (0.25 + 1.2 * dot(plain, kLight)), rime * 0.80);
+  plain = lerp(plain, dot(plain, kLight) * 0.17 + 0.004, saturate(burnt * 1.5));
   c = float4(plain * light, own);
 #ifdef DX11
   n.w = kind > 12.5 && kind < 14.5 ? turned.a : tone.a;
@@ -859,6 +1107,8 @@ void VS_Clutter(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLO
 #endif
 }
 #endif
+sampler FurMap : register(s14);
+sampler FeatherMap : register(s15);
 float4 PS_Clutter(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float3 w : TEXCOORD2, float4 n4 : TEXCOORD3, float2 at : VPOS, float face : VFACE) : COLOR {
   float kind = floor(t.z + 0.5), y = t.y * 0.5 + 0.5, x = t.x;
   if (kind < 12.5) clip(saturate((GrassSet.x * (0.72 + 0.28 * frac(c.a * 7.3)) - t.w) / 420 + 1) - lerp(0.5, Even(at) * 0.998, Frame.y) - 0.001);
@@ -876,7 +1126,14 @@ float4 PS_Clutter(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float3 w : TEXCOOR
     float in_ = 1 - smoothstep(0.80, 0.98, d), wall = smoothstep(0.85, 1.02, d) * (1 - smoothstep(1.05, 1.30, d));
     return float4(wall > in_ ? c.rgb * 1.5 : c.rgb * 0.22, saturate(in_ * 0.62 + wall * 0.22) * n4.w);
   }
-  if (kind == 14) return float4(lerp(c.rgb, dot(c.rgb, kLight), 0.2) * 1.9, saturate(1 - dot(t.xy, t.xy)) * n4.w * (0.6 + 0.4 * tex2D(DetailMap, w.xz / 50).a));
+  if (kind == 14) {
+    float own_ = c.a * 9, r2 = dot(t.xy, t.xy), soft = n4.y < -0.5 ? saturate((n4.x * 100 - 0.5) / 9) : 1;
+    float2 smoke = Noises(t.xy * 2.1 + own_ * 5);
+    float cloud = smoke.x * 0.62 + smoke.y * 0.38;
+    float body = n4.y < -0.5 ? smoothstep(0, 0.75, 1 - r2) * smoothstep(0.50, 0.86, cloud + 0.30 * (1 - r2)) : saturate(1 - r2) * (0.6 + 0.4 * cloud);
+    // the side of the sky is brighter
+    return float4(lerp(c.rgb, dot(c.rgb, kLight), 0.2) * 1.9 * (n4.y < -0.5 ? 1.05 + 0.35 * t.y + 0.35 * (cloud - 0.5) : 1), body * soft * n4.w);
+  }
   if (kind == 1) {
     // a frond: many small leaves on both sides, shorter to the tip
     float edge = sin(saturate(y * 1.05 + 0.10) * 3.1415927) * (1 - 0.35 * y), row = frac(y * 17 - abs(x) * 1.5);
@@ -932,21 +1189,95 @@ float4 PS_Clutter(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float3 w : TEXCOOR
   else if (kind == 10) { if (x > 0) { clip((Even(at) < 0.45 ? 1 : 0) - 0.5); color = lerp(color, 0.8, 0.6); } else color *= 0.8 + 0.5 * step(0.5, frac(y * 7)); }
   else if (kind == 11) { clip(1 - length(t.xy)); }
   else if (kind == 12) { color *= lerp(0.7, 1.25, abs(x)) * (0.8 + 0.4 * frac(y * 9)); }
+  else if (kind == 16) {
+    // hair and feathers lie along the body, x around it, y from the nose to the tail. own below 0.5: smooth, such as skin and shells
+    float hair = step(0.5, c.a), g = tex2D(DetailMap, float2(t.x * lerp(0.9, 1.7, hair), t.y * lerp(0.9, 0.35, hair)) + c.a * 3).a;
+    [branch] if (hair > 0.5 && GrassSet.w > 0.5) {
+      // painted by the game's own hand: only how light it is against its surroundings, and a little of its color
+      float lod = clamp(log2(max(t.w, 1) / 170), 0, 4), along = t.y * 0.5 + 0.5, wing = c.a > 0.77 && c.a < 0.79 ? 1 : 0, bird = c.a > 0.68 && c.a < 0.79 ? 1 : 0;
+      float2 at_ = wing > 0.5 ? t.xy * 0.5 + 0.5 : bird > 0.5 ? float2(0.38 + 0.11 * t.x, 0.26 + 0.34 * along) : float2(0.38 + 0.50 * along, 0.27 - 0.155 * n.y);
+      float3 paint = bird > 0.5 ? tex2Dlod(FeatherMap, float4(at_, 0, lod)).rgb : tex2Dlod(FurMap, float4(at_, 0, lod)).rgb;
+      float l = dot(paint, kLight), l0 = wing > 0.5 ? 0.30 : max(dot(bird > 0.5 ? tex2Dlod(FeatherMap, float4(at_, 0, 5)).rgb : tex2Dlod(FurMap, float4(at_, 0, 5)).rgb, kLight), 0.05);
+      // outside of the painted wing it is black
+      clip(l - 0.045 * wing);
+      float deep_ = clamp(l / l0, 0.30, 2.0);
+      // white wings are not black below
+      if (wing > 0.5) deep_ = lerp(deep_, clamp(deep_, 0.72, 1.35), smoothstep(0.09, 0.24, dot(c.rgb, kLight)));
+      if (wing < 0.5) deep_ = lerp(1, clamp(deep_, 0.5, 1.5), bird > 0.5 ? 0.35 : 0.42);
+      color = lerp(c.rgb * deep_, paint * dot(c.rgb, kLight) / l0, 0.10);
+      // black feathers shine blue
+      color += bird * n4.w * float3(0.030, 0.036, 0.055) * pow(1 - abs(dot(n, v)), 2);
+    }
+    else color *= lerp(0.72 + 0.56 * g, 0.50 + 1.0 * g, hair);
+    color += c.rgb * 0.45 * pow(1 - abs(dot(n, v)), 3) * hair;
+    float spark_ = pow(saturate(dot(reflect(v, n), sun)), 24) * direct;
+    color += (1 - hair) * spark_ * 0.30;
+    thin = 0.12 * hair;
+  }
+  else if (kind == 17) {
+    // a wing: x from the body to the tip, y from behind to the front. Which butterfly it is is in own
+    float2 q = float2(t.x * 0.5 + 0.5, t.y * 0.5 + 0.5);
+    float which = floor(c.a * 10 + 0.5);
+    float2 f = (q - float2(0.48, 0.67)) / float2(0.56, 0.26), h = (q - float2(0.32, 0.28)) / (float2(0.37, 0.29) * (which == 3 ? 0.76 : 1));
+    f.y -= f.x * (which == 3 ? 0.62 : 0.85);
+    // the outer edge of the front wing is hollow and ends in a point: without that two wings are a heart
+    float outer = (which == 3 ? 0.76 : 0.69) + 0.60 * (q.y - 0.5) - (which == 3 ? 0 : 0.07) * sin(saturate((q.y - 0.48) / 0.46) * 3.14159);
+    float fore = max(length(f), 1 + (q.x - outer) * 4.5), hind = length(h) + (which == 2 || which == 5 ? 0.075 : 0.03) * cos(atan2(h.y, h.x) * 9) * step(0, h.x), tail = which == 4 ? max(abs(q.x - 0.36 - 0.25 * (0.1 - q.y)) / 0.05, (0.08 - q.y) / 0.10) : 9;
+    float r = min(fore, min(hind, tail));
+    clip(1 - r);
+    float rim = smoothstep(0.86, 1.02, r), isFore = step(fore, hind), vein = saturate(1 - abs(frac(atan2(q.x, q.y - 0.48) * 3.2) - 0.5) * 16) * 0.35;
+    float2 spots = isFore > 0.5 ? f : h;
+    float dot1 = length(f - float2(0.22, 0.05)), dot2 = length(f - float2(0.60, 0.15)), dot3 = length(h - float2(0.45, -0.05));
+    float3 base = c.rgb;
+    if (which == 0) base = lerp(base, 0.07, max(isFore * smoothstep(0.55, 0.75, f.x + 0.4 * f.y), smoothstep(0.17, 0.12, dot1)));
+    else if (which == 1) base = lerp(base, float3(0.85, 0.36, 0.05), smoothstep(0.13, 0.08, min(dot1, length(h - float2(0.1, 0.1)))));
+    else if (which == 2) {
+      float e = min(length((f - float2(0.62, 0.22)) * float2(1, 0.8)), dot3 * 0.9);
+      base = lerp(base, float3(0.06, 0.05, 0.06), rim);
+      base = e < 0.34 ? (e < 0.12 ? float3(0.05, 0.05, 0.09) : e < 0.22 ? float3(0.25, 0.42, 0.85) : float3(0.88, 0.74, 0.32)) : base;
+      base = lerp(base, 0.05, isFore * smoothstep(0.16, 0.11, length((f - float2(0.12, 0.45)) * float2(0.7, 1))));
+    }
+    else if (which == 3) base = lerp(lerp(base * (0.75 + 0.5 * q.x), base * 0.40, smoothstep(0.74, 0.92, r)), 0.55, smoothstep(0.93, 0.99, r) * 0.6);
+    else if (which == 4) {
+      float bands = smoothstep(0.35, 0.65, abs(frac(f.x * 2.1 + 0.2) - 0.5) * 2) * isFore * step(0.10, f.y + 0.45 * (1 - f.x));
+      base = lerp(base, 0.045, max(max(bands, vein * 1.5), smoothstep(0.62, 0.70, r)));
+      base = lerp(base, float3(0.20, 0.34, 0.80), (1 - isFore) * smoothstep(0.60, 0.66, r) * smoothstep(0.86, 0.80, r));
+      base = lerp(base, float3(0.95, 0.80, 0.35), smoothstep(0.84, 0.92, r) * 0.40 * smoothstep(0.25, 0.60, abs(frac(atan2(spots.y, spots.x) * 3) - 0.5) * 2));
+      base = lerp(base, float3(0.75, 0.14, 0.06), (1 - isFore) * smoothstep(0.24, 0.18, length(h - float2(0.10, -0.72))));
+    }
+    else if (which == 5) { float2 g = float2(r * 1.9, atan2(spots.y, spots.x) * 1.1); base = lerp(base, 0.06, max(rim, step(0.5, frac(g.x + 0.5 * floor(frac(g.y) * 2))) * 0.92)); }
+    else if (which == 6) { base = lerp(base, float3(0.80, 0.70, 0.42), smoothstep(0.62, 0.74, r) * smoothstep(0.90, 0.78, r) * 0.45 * smoothstep(0.25, 0.60, abs(frac(atan2(spots.y, spots.x) * 2.4) - 0.5) * 2) + smoothstep(0.22, 0.14, dot2)); base = lerp(base, 0.04, smoothstep(0.10, 0.06, dot2)); }
+    else { float wave = sin(q.x * 26 + sin(q.y * 17) * 1.6) * 0.5 + 0.5; base *= 0.62 + 0.55 * wave * (0.6 + 0.4 * sin(q.x * 9)); base = lerp(base, base * 0.35, smoothstep(0.17, 0.10, abs(dot1 - 0.05)) + rim * 0.5); }
+    // faded, as everything in this country, and without a hard line around it
+    base = lerp(c.rgb, base, 0.68);
+    base = lerp(base, dot(base, kLight), 0.20 + 0.30 * saturate((base.b - max(base.r, base.g)) * 4)) * (1 - vein * 1.5) * (1 - 0.40 * smoothstep(0.78, 0.98, r)) * (1 - 0.45 * smoothstep(0.80, 1.0, r) * smoothstep(520, 420, t.w) * smoothstep(290, 360, t.w)) * (0.80 + 0.35 * Noises(q * 5 + c.a * 9).x) * (which == 0 || which == 3 || which == 5 ? 0.76 : 0.92) * (0.70 + 0.30 * smoothstep(0.0, 0.35, q.x)) * 0.80;
+    // the underside is paler
+    color = base * n4.w * (face > 0 ? 1 : 0.85);
+    thin = 0.30; lit = c.a > 0.71 ? 1.1 : 1.7;
+  }
+  else if (kind == 18) { float r = length(t.xy); clip(1 - r); clip((Even(at) < 0.40 + 0.35 * step(0.86, r) ? 1 : 0) - 0.5); color = lerp(color, 0.75, 0.45); lit = 1.1; thin = 0.4; }
   if (kind < 0.5) {
     // bark, stone and shells: their grain
     float4 g = tex2D(DetailMap, w.xz / 21 + c.a) * 0.5 + tex2D(DetailMap, float2(w.x + w.z, w.y) / 21 + c.a) * 0.5;
     color *= 0.45 + 1.1 * g.a;
   }
+  if (kind == 16) { color *= lerp(c.a > 0.77 && c.a < 0.79 ? 0.88 : 0.62, 1, smoothstep(-0.65, 0.25, n.y)); float l16 = dot(color, kLight); color *= min(1, (0.40 + 0.30 * saturate(l16 - 0.40)) / max(l16, 0.001)); }
 #ifdef GBUFFER
+  // the sun comes on top of it here
+  if (kind == 16) color *= lerp(1, 0.66, smoothstep(0.15, 0.40, dot(color, kLight)));
   // leaves let light through, so they are as bright from below as from above
-  if (thin > 0) SolidNormal = normalize(SolidNormal + FromWorld(float3(0, 1.2, 0)));
+  if (thin > 0 && kind != 16) SolidNormal = normalize(SolidNormal + FromWorld(float3(0, 1.2, 0)));
+  // light goes through feathers
+  else if (kind == 16 && c.a > 0.68 && c.a < 0.79) SolidNormal = normalize(SolidNormal + FromWorld(float3(0, c.a > 0.77 ? 1.8 : 0.75, 0)));
   return float4(color * lit, alpha);
 #endif
   // the sky from above, the sun from one side or through the leaf
   float facing = dot(n, sun);
+  // a spread wing is nearly as light from below
+  if (kind == 16 && c.a > 0.77 && c.a < 0.79) n.y = max(n.y, abs(n.y) * 0.6);
   color *= lit * (0.60 + 0.38 * n.y + 0.45 * direct * (thin > 0 ? abs(facing) * 0.75 : saturate(facing)));
   color += c.rgb * float3(1.15, 1.25, 0.45) * thin * direct * pow(saturate(dot(v, sun)), 3) * 1.1;
-  color = lerp(color, Above.rgb, saturate((t.w - Sea.y) / max(Sea.z - Sea.y, 1)) * (kind > 14.5 ? 0.5 : 1));
+  color = lerp(color, Above.rgb, saturate((t.w - Sea.y) / max(Sea.z - Sea.y, 1)) * (kind == 15 ? 0.5 : 1));
   return float4(color, alpha);
 }
 
@@ -1063,11 +1394,15 @@ void VS_Ground(float3 at : POSITION, float2 u : TEXCOORD0, float4 set : COLOR0, 
   float away = length(at - eye), much = WallSet.x * set.r * saturate((3000 - away) / 800);
   // Things that lie there press it down. Feet do not: the ground would sink and rise with every step
   for (int i = 8; i < 24; i++) { float l = length(at.xz - Feet[i].xz); if (Feet[i].w > 1 && abs(at.y - Feet[i].y) < 120) much *= smoothstep(0.45, 1.25, l / max(Feet[i].w, 1)); }
+  float4 dent = FieldAt(at.xz);
+  float border = saturate(set.r * 4), up_ = dent.g * border;
+  much *= 1 - 0.92 * saturate(dent.r);
   float h = GroundBump(at.xz), hx = GroundBump(at.xz + float2(14, 0)), hz = GroundBump(at.xz + float2(0, 14));
-  p = FromWorld(at + float3(0, h * much, 0) - eye);
+  float2 rise = (float2(FieldAt(at.xz + float2(7, 0)).g - FieldAt(at.xz - float2(7, 0)).g, FieldAt(at.xz + float2(0, 7)).g - FieldAt(at.xz - float2(0, 7)).g)) * border / 14;
+  p = FromWorld(at + float3(0, h * much + up_, 0) - eye);
   o = Closer(p, 0.3 + p.z * 0.0007);
   // sun and lamps see the bumps
-  round_ = FromWorld(normalize(float3((h - hx) * much / 14, 1, (h - hz) * much / 14))) * (much > 0.01 ? 1 : 0);
+  round_ = FromWorld(normalize(float3((h - hx) * much / 14 - rise.x, 1, (h - hz) * much / 14 - rise.y))) * (much > 0.01 || up_ > 0.05 ? 1 : 0);
   uv = u;
   // hollows get less of the sky
 #ifdef DX11
@@ -1077,7 +1412,7 @@ void VS_Ground(float3 at : POSITION, float2 u : TEXCOORD0, float4 set : COLOR0, 
 #endif
 }
 // A limb that was cut off, see Wounds_DrawPieces. set: r = flesh, a = light
-void VS_Piece(float3 at : POSITION, float2 u : TEXCOORD0, float3 n : NORMAL, float4 set : COLOR0, out float4 o : POSITION, out float4 light : COLOR0, out float2 uv : TEXCOORD0, out float3 p : TEXCOORD1, out float3 round_ : TEXCOORD2, out float4 more : TEXCOORD3) {
+void VS_Piece(float3 at : POSITION, float2 u : TEXCOORD0, float3 n : NORMAL, float4 set : COLOR0, out float4 o : POSITION, out float4 light : COLOR0, out float2 uv : TEXCOORD0, out float3 p : TEXCOORD1, out float3 round_ : TEXCOORD2, out float4 more : TEXCOORD3, out float cap : TEXCOORD4) {
   p = FromWorld(at - float3(World[0].w, World[1].w, World[2].w));
   o = CloserThan(p, 0);
   round_ = FromWorld(n);
@@ -1089,6 +1424,8 @@ void VS_Piece(float3 at : POSITION, float2 u : TEXCOORD0, float3 n : NORMAL, flo
   light = float4(lerp(GrassLight[0].rgb, GrassLight[1].rgb, set.a) * (0.75 + 0.25 * n.y) * (1 - set.b), 1);
 #endif
   more = float4(at, set.r);
+  // how large the opening is, 0 = skin
+  cap = set.g * 60;
 }
 // Walls, roofs and beams: the height map of their picture moves the corners
 sampler WallHeights : register(s1);
@@ -1299,6 +1636,151 @@ float Lace(float2 w, float time) {
   return saturate(a * a * 0.58 + b * b * 0.42 + (c - 0.5) * 0.5 + grain);
 }
 
+// ================================================================ marks: see Marks.cpp
+// x: are there any, y: seconds
+float4 MarkSet : register(c97);
+float4 MarkFeet[8] : register(c110);
+sampler MarkMap : register(s10);
+void VS_Mark(float3 at : POSITION, float4 center : TEXCOORD0, float4 along : TEXCOORD1, float4 up : TEXCOORD2, float4 more : TEXCOORD3, out float4 o : POSITION, out float3 p : TEXCOORD0, out float4 c : TEXCOORD1, out float4 a : TEXCOORD2, out float4 n : TEXCOORD3, out float4 m : TEXCOORD4) {
+  float3 eye = float3(World[0].w, World[1].w, World[2].w);
+  p = FromWorld(at - eye);
+  o = float4(p.x / View.z, p.y / View.w, p.z * 0.5, p.z);
+  c = center; a = along; n = up; m = more;
+}
+// spots of random size in a grid: x: how deep inside of one, y: a number of its own
+float2 Drops(float2 q, float seed, float few) {
+  float2 best = float2(-1, 0);
+  float2 id = floor(q);
+  [unroll] for (int i = 0; i < 4; i++) {
+    float2 g = id + float2(i == 1 || i == 3 ? 1 : 0, i > 1 ? 1 : 0) + (frac(q) < 0.5 ? -1 : 0);
+    float2 r = Noises(g * 1.37 + seed * 91.7), r2 = Noises(g.yx * 1.91 + seed * 37.3 + 5.1);
+    float big = 0.10 + 0.34 * r2.x * r2.x;
+    float d = 1 - length(q - g - 0.5 - (r - 0.5) * 0.9) / big;
+    if (r2.y > few && d > best.x) best = float2(d, r.x);
+  }
+  return best;
+}
+// red: blood, green: soot, blue: frost, alpha: how fresh the blood is, or how hot the soot
+float4 PS_Mark(float3 p : TEXCOORD0, float4 c : TEXCOORD1, float4 a : TEXCOORD2, float4 n : TEXCOORD3, float4 m : TEXCOORD4) : COLOR {
+  float2 t = OnScreen(p);
+  float d = Raw(t);
+  clip(Sky(d) ? -1 : 1);
+  float3 w = ToWorld(Place(t, Far(d))) + float3(World[0].w, World[1].w, World[2].w), r = w - c.xyz, side = cross(a.xyz, n.xyz);
+  float2 cm = float2(dot(r, side), dot(r, a.xyz)), q = cm / float2(n.w, a.w);
+  float high = dot(r, n.xyz), kind = floor(c.w + 0.5), age = m.x, seed = m.y, strong = m.z, lies = kind == 8 ? m.w : min(m.w, 26);
+  clip(min(1 - max(abs(q.x), abs(q.y)), min(m.w - high, lies + high)));
+  // blades of grass get less of it the higher they are, and not all of them
+  float2 rough = Noises(cm / 2.3 + seed * 50);
+  float up_ = m.w > 15 ? saturate(1.15 - high / m.w - 0.55 * rough.x * saturate(high / 12)) : saturate((m.w - high) / 3);
+  // people stand on it. It is not on them
+  // legs are steep: at most the paw is wet
+  float steep = abs(normalize(cross(ddx(w), ddy(w)) + float3(0, 1e-5, 0)).y);
+  // in a meadow the grass has it, the earth below only a little
+  up_ *= m.w > 15 && kind < 4.5 && n.y > 0.5 ? 0.42 : 1;
+  [branch] if (kind != 8 && n.y > 0.5) for (int i = 0; i < 8; i++) {
+    float2 f = w.xz - MarkFeet[i].xz;
+    if (MarkFeet[i].w > 1 && dot(f, f) < MarkFeet[i].w * MarkFeet[i].w && w.y < MarkFeet[i].y + 260) up_ *= smoothstep(1, -3, w.y - MarkFeet[i].y - (steep < 0.75 ? 6 : 9 + 0.32 * length(f)) + (rough.y - 0.5) * 7);
+  }
+  float l = length(q);
+  float2 way = q / max(l, 0.001);
+  float much = 0;
+  [branch] if (kind == 0) {
+    // three kinds of spots: torn blots with drops ahead of them, long streaks, and nothing but fine spray
+    float sort = frac(seed * 7.31);
+    float2 s = q * float2(sort > 0.6 && sort < 0.9 ? 2.3 : 1.12, 1) + float2(0, 0.16);
+    float2 bend = Noises(cm / 7.5 + seed * 131) - 0.5, bend2 = Noises(cm / 2.6 + seed * 57) - 0.5;
+    float body = sort > 0.9 ? 0 : min(0.58 - length(s + bend * 0.85 + bend2 * 0.26) + bend2.x * 0.14, (0.93 - max(abs(q.x), abs(q.y)) + bend2.y * 0.12) * 0.8);
+    float cover = smoothstep(0, clamp(1.0 / n.w, 0.05, 0.22), body);
+    // it dries from its rim, and there it is thickest
+    much = cover * lerp(1, 0.60, smoothstep(0.05, 0.26, body));
+    float2 q2 = float2(cm.x, cm.y * 0.62);
+    float2 spot = Drops(q2 / 4.4 + seed * 17, seed, 0.50 + 0.46 * l);
+    much = max(much, smoothstep(0, 0.30, spot.x + bend2.y * 0.3) * 0.82 * step(l, 0.97));
+    float2 dust = Drops(q2 / 1.6 + seed * 31, seed + 0.3, (sort > 0.9 ? 0.40 : 0.60) + 0.42 * l);
+    much = max(much, smoothstep(0, 0.4, dust.x) * 0.70 * step(l, 0.97));
+  }
+  else if (kind == 1) {
+    // a pool grows in fingers, large ones and small ones
+    // below an open neck (strong above 1) it comes at once
+    float grown = strong > 1 ? 1 - exp(-max(age - 0.05, 0) / 0.55) : 1 - exp(-(age + 0.7) / 5);
+    strong = min(strong, 1);
+    // bent by a smaller noise: on its own the large one has straight edges
+    float2 bent_ = cm + (Noises(cm / 6.5 + seed * 37) - 0.5) * 9 + (Noises(cm / 2.4 + seed * 91) - 0.5) * 3;
+    float big = Noises(bent_ / 25 + seed * 20).x - 0.5, mid = Noises(bent_ / 9 + seed * 71).y - 0.5, fine = Noises(cm / 3 + seed * 13).x - 0.5;
+    float body = grown * 0.80 - l + (big * 0.75 + mid * 0.34) * (0.35 + 0.65 * grown) + fine * 0.09;
+    much = smoothstep(0, 0.035, body) * lerp(1, 0.80, smoothstep(0.02, 0.13, body) * (1 - smoothstep(0.22, 0.5, body)));
+    much = max(much, smoothstep(0, 0.3, Drops(cm / 4.1 + seed * 17, seed, 0.72 + 0.2 * l).x) * 0.8 * step(l, 0.97) * grown);
+  }
+  else if (kind == 2) {
+    // y = 1 is down. A blot above, and threads that run out of it, each at its own speed
+    float2 s = float2(cm.x / n.w, (cm.y + a.w * 0.62) / n.w);
+    float ls = length(s), torn = Noises(s / max(ls, 0.001) * 2.1 + seed * 131).x;
+    much = smoothstep(0.42 + 0.5 * torn, 0.30 + 0.4 * torn, ls);
+    much = max(much, smoothstep(0, 0.35, Drops(cm / 3.6 + seed * 17, seed, 0.62 + 0.3 * l).x) * 0.8 * step(l, 0.98));
+    [unroll] for (int k = 0; k < 5; k++) {
+      float2 h = Noises(float2(k * 3.7 + 0.5, seed * 211)), h2 = Noises(float2(k * 5.1 + 9.5, seed * 157));
+      float mid = (h.x - 0.5) * 1.1 * n.w + (Noises(float2(cm.y / 11, k + seed * 40)).x - 0.5) * 2.2, long_ = a.w * 1.55 * (0.25 + 0.75 * h.y) * (1 - exp(-age / (1.2 + 5 * h2.x)));
+      float y = (cm.y + a.w * 0.62), wide = 0.35 + 0.65 * h2.y, bead = saturate(1 - abs(y - long_ + 1.2) / 2.2);
+      float line_ = smoothstep(wide + bead * 0.8 + 0.35, wide * 0.5 + bead * 0.5, abs(cm.x - mid)) * step(0, y) * smoothstep(long_, long_ - 1, y);
+      much = max(much, line_ * (0.62 + 0.38 * bead));
+    }
+  }
+  else if (kind == 3) {
+    // soot: burnt through in the middle, thrown outwards in streaks at the rim, with embers that go out one after the other
+    float streak = Noises(way * 6.5 + seed * 131).x, cloud = Noises(cm / 14 + seed * 80).x * 0.6 + Noises(cm / 4.5 + seed * 50).y * 0.4;
+    float burnt = saturate(1.30 - l * (1.15 + 0.35 * streak) - 0.75 * cloud);
+    // thin and broken at the rim: soot is dust that settles, not paint
+    burnt = burnt * burnt * (3 - 2 * burnt) * (0.62 + 0.38 * smoothstep(0.30, 0.65, cloud + 0.5 * (1 - l)));
+    float2 coal = Noises(cm / 2.6 + seed * 60), coal2 = Noises(cm / 7 + seed * 10);
+    float hot = saturate((coal.x * 0.6 + coal2.x * 0.6 - 0.80 - age * 0.05) * 6) * saturate(1.2 - l * 1.3) * (0.65 + 0.35 * sin(age * (5 + 7 * coal.y) + coal2.y * 40)) * exp(-age * 0.12);
+    return float4(0, burnt * strong * up_, 0, hot * strong * up_);
+  }
+  else if (kind == 4) {
+    // frost: needles that grow away from the middle, and melt back from the rim
+    float spread = saturate(age * 2.5), melt = saturate((age - 9) / 26);
+    float needle = 1 - abs(Noises(way * 8.5 + seed * 131 + l * 0.6).x - 0.5) * 2, fine = 1 - abs(Noises(cm / 3.4 + seed * 90).x - 0.5) * 2;
+    float edge = spread * (0.62 + 0.38 * pow(needle, 3)) * (1 - 0.75 * melt);
+    float ice = smoothstep(edge, edge * 0.25, l) * (0.40 + 0.60 * smoothstep(0.30, 0.72, rough.x * 0.6 + pow(fine, 3) * 0.7)) * (1 - melt * 0.6);
+    return float4(0, 0, saturate(ice) * strong * up_, 0);
+  }
+  else if (kind == 5) {
+    // the figure that lightning leaves: a few arms that break and split, and end where the ground is low
+    float2 s = q + (Noises(q * 2.4 + seed * 70) - 0.5) * 0.44 + (Noises(q * 7.5 + seed * 30) - 0.5) * 0.17 + (Noises(cm / 3.5 + seed * 11) - 0.5) * 0.06;
+    float ls = length(s), turn = atan2(s.x, s.y) / 6.2831853 + 0.5, line_ = 0;
+    [unroll] for (int k = 0; k < 2; k++) {
+      float arms = k == 0 ? 5 : 11, from = k == 0 ? 0 : 0.20, f = turn * arms + k * 0.37;
+      float2 own = Noises(float2(floor(f) % arms * 2.3 + 0.5, k * 7 + seed * 99));
+      float away = abs(frac(f) - 0.25 - 0.5 * own.y) / arms * 6.28 * ls * n.w, end_ = 0.24 + 0.36 * own.x, thick = saturate(1 - ls / end_) * (k == 0 ? 1.6 : 0.9) + 0.18;
+      line_ = max(line_, smoothstep(thick, thick * 0.2, away) * step(from, ls) * step(ls, end_) * (k == 0 ? 1 : step(0.5, own.x)) * step(0.30, Noises(cm / 4 + k * 9 + seed * 5).x + 0.12));
+    }
+    float middle = smoothstep(0.20, 0.02, ls + (rough.x - 0.5) * 0.12);
+    // blue at first (below one half), then the middle is red for a moment
+    return float4(0, max(line_ * 0.75, middle * 0.9) * strong * up_, 0, max((line_ + middle) * exp(-age * 9), middle * 0.12 * exp(-age * 1.6)) * strong * up_);
+  }
+  else if (kind == 6) {
+    // a scratch is paler than the stone around it, with a dark line in it
+    float thin = (1 - q.y * q.y) * (0.6 + 0.8 * rough.x);
+    return float4(0, smoothstep(0.35, 0.05, abs(q.x)) * thin * 0.55 * strong, smoothstep(1, 0.5, abs(q.x)) * thin * 0.40 * strong, smoothstep(0.7, 0.1, abs(q.x)) * exp(-age * 5) * strong);
+  }
+  else if (kind == 7) {
+    float sole = length((q - float2(0, 0.30)) / float2(0.78, 0.58)), heel = length((q - float2(0, -0.62)) / float2(0.62, 0.30));
+    much = smoothstep(1, 0.82, min(sole, heel)) * smoothstep(0.25, 0.60, rough.x * 0.6 + rough.y * 0.4 + strong * 0.45) * 0.9;
+  }
+  else if (kind == 8) {
+    // blood on a blade: round about its axis, most of it near the tip, in streaks along it
+    float2 b = float2(cm.x, high);
+    clip(m.w - length(b));
+    float rim = m.w < 5 ? saturate((m.w - length(b)) / 1.2) : 1;
+    float streak = Noises(float2((cm.x + high) / 1.4 + 9, cm.y / 13 + seed * 9)).x, blot = Noises(cm / 5 + 40).y;
+    float2 run_ = Noises(float2(cm.y / 24 + seed * 9, seed * 31));
+    much = smoothstep(0.30, 0.52, run_.x * 0.45 + Noises(float2((cm.x + 0.6 * high) / 2.2, cm.y / 38 + seed * 5)).y * 0.35 + 0.22 * q.y + strong * 0.38 - 0.10) * saturate((q.y + 0.75) * 2) * (0.72 + 0.28 * streak);
+    up_ = rim;
+  }
+  else return 0;
+  much *= strong * up_;
+  return float4(much, 0, 0, much * exp(-age / 28));
+}
+
 // how high the sea runs up its shore just now, in cm
 float Front(float2 w) {
   float tide = 0.5 + 0.5 * sin(Above.w * 0.70 + Noises(w / 460).x * 9), torn = Noises(w / 58 + Above.w * 0.03).x * 0.6 + Noises(w / 17).x * 0.3 + Noises(w / 6).x * 0.1;
@@ -1312,6 +1794,25 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
   bool sky = Sky(d0);
   // without the clouds of the game the sky is even already
   float3 game = c;
+  float laid = 0;
+  // what a fight has left behind is a part of the surface: all light comes later
+  float4 marks = 0;
+  [branch] if (MarkSet.x > 0 && !sky) {
+    marks = tex2Dlod(MarkMap, float4(t, 0, 0));
+    [branch] if (marks.r + marks.g + marks.b > 0.004) {
+      float l = dot(c, kLight);
+      // soot: what is left is grey and hardly shows what was there
+      c = lerp(c, l * lerp(float3(0.65, 0.62, 0.58), float3(0.29, 0.27, 0.255), smoothstep(0.25, 0.9, marks.g)), saturate(marks.g * 2.2));
+      // frost lies on top
+      float white = 0.20 * MarkSet.z + 0.07 + l * 1.25;
+      c = lerp(c, float3(1.02, 0.99, 0.95) * white, min(marks.b * (0.75 + 1.6 * saturate(l * 2.6)), 0.72));
+      // fresh blood is red where it is thin and nearly black where it is thick. Dry blood is brown
+      float fresh = saturate(marks.a / max(marks.r, 0.05));
+      float3 thin = lerp(float3(0.42, 0.19, 0.125), float3(0.40, 0.085, 0.052), fresh), thick = lerp(float3(0.20, 0.080, 0.052), float3(0.25, 0.020, 0.017), fresh);
+      c = lerp(c, lerp(thin, thick, smoothstep(0.58, 0.96, marks.r)) * (l * 0.80 + 0.008 + 0.13 * MarkSet.z * (0.4 + 0.6 * fresh)), smoothstep(0.02, 0.50, marks.r) * 0.94);
+      laid = dot(c, kLight);
+    }
+  }
   // Shore.w: the sky of the valley, where our clouds come only with rain
   [branch] if (sky && (Clouds.x <= 0 || Shore.w > 0)) {
     float3 even = SoftSky(t, c), star = max(c - even, 0);
@@ -1437,6 +1938,35 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
       }
     }
 
+    // wet blood and frost shine, embers glow. How the blood is curved is in the picture of the marks itself
+    [branch] if (marks.r + marks.g + marks.b > 0.004) {
+      float2 slope = float2(tex2Dlod(MarkMap, float4(t + float2(Pixel.x * 1.5, 0), 0, 0)).r - marks.r, tex2Dlod(MarkMap, float4(t + float2(0, Pixel.y * 1.5), 0, 0)).r - marks.r);
+      float wetBlood = min(marks.a, marks.r);
+      // how bright the bare ground would be here by now: shade has been laid over the blood and over what the game has drawn alike
+      float bare = dot(game, kLight) * (laid > 0.0005 ? min(dot(c, kLight) / laid, 1.5) : 1);
+      // in the shade it is still blood, and not soot
+      c = max(c, float3(0.12, 0.0145, 0.012) * min(marks.r * 1.2, 1) * saturate(MarkSet.z * 2.5) * saturate(0.55 + dot(game, kLight) * 9) * clear);
+      [branch] if (wetBlood > 0.02 && z < 3000) {
+        float3 bent = normalize(n - float3(slope.x, -slope.y, 0) * 1.6), back = reflect(normalize(p), bent), there = ToWorld(back);
+        float edge = 0.045 + 0.60 * pow(1 - saturate(dot(-normalize(p), bent)), 4);
+        // the sky in it is no brighter than what lies around it, and it is seen through red
+        c += min((Haze(there) * Rain.w + 0.10 * (1 - Rain.w)) * edge * wetBlood * 0.45, 0.06) * float3(1, 0.62, 0.55) * saturate(bare * 14);
+      }
+      // it never gives more light than the ground that it lies on. Only the sun and lamps shine in it
+      // where it lies thick it fills the joints between stones, and is as dark there as on them
+      c *= lerp(1, min(1, max(bare * 1.15, lerp(0.0008, 0.016 * saturate(MarkSet.z * 2.5), smoothstep(0.35, 0.8, marks.r))) / max(dot(c, kLight), 0.0001)), saturate(marks.r * 2));
+      [branch] if (wetBlood > 0.02 && z < 3000) {
+        float3 bent = normalize(n - float3(slope.x, -slope.y, 0) * 1.6), back = reflect(normalize(p), bent);
+        c += SunColor.rgb * pow(saturate(dot(back, SunWay.xyz)), 90) * wetBlood * inSun * saturate(Clouds.w) * 0.30;
+        [branch] if (Light.z > 0) for (int i = 0; i < 4; i++) { float3 v = Lamp[i].xyz - p; float far_ = length(v); if (i < Light.z) c += LampColor[i].rgb * pow(saturate(dot(back, v / max(far_, 1))), 40) * saturate(1 - far_ / max(Lamp[i].w, 1)) * wetBlood * 0.5; }
+      }
+      c.b = lerp(c.b, min(c.b, c.g), saturate(marks.r * 3) * step(marks.g + marks.b, marks.r));
+      float2 sparkle = Noises(w.xz / 1.3 + w.y);
+      c += marks.b * step(0.80, sparkle.x) * step(0.72, sparkle.y) * (0.10 + 0.55 * inSun * saturate(Clouds.w)) * clear;
+      // lightning in the ground is blue, soot glows red
+      float heat = marks.a * saturate(1 - marks.r * 20);
+      c += heat * (heat > 0.42 ? float3(0.55, 0.70, 1.5) : float3(1.15, 0.30, 0.05)) * clear;
+    }
     // rain: what looks up gets dark and shines, most of all in puddles
     [branch] if (Weather.y > 0) {
       // (farther away the edges of the polygons would show in a puddle)
@@ -2157,9 +2687,9 @@ float4 BodyOf(float4 light, float2 uv, float3 p, float3 round_, uniform bool hur
         else [branch] if (kind == 7) {
           // where a limb was: muscle, one bone that is not in the middle, a dark core, and blood that runs from it
           float far_ = far0 / size;
-          t = saturate((1.02 - far_ - (rough - 0.5) * 0.30) * 3) * 0.48;
+          t = saturate((1.02 - far_ - (rough - 0.5) * 0.30) * 3) * 0.84;
           float2 b = q / size - float2(0.16, 0.10);
-          C.z = max(C.z, smoothstep(0.24, 0.19, length(b) + (rough - 0.5) * 0.10) * step(0.4, t));
+          C.z = max(C.z, 0.65 * smoothstep(0.17, 0.11, length(b) + (rough - 0.5) * 0.30) * step(0.4, t));
           grain = Fleck(float2(len * 0.30, atan2(q.y, q.x) * 1.1) + seed);
           reach = 9; w = size * 0.7; l = size * 0.8; heavy = 1; off = (far_ - 1) * size; same = 1;
         }
@@ -2193,12 +2723,13 @@ float4 BodyOf(float4 light, float2 uv, float3 p, float3 round_, uniform bool hur
             D.x = max(D.x, smoothstep(4.2, 1.6, off + (rough - 0.5) * 4) * step(0.14, heavy) * same);
           }
         }
-        [branch] if (kind != 3 && kind != 6) {
+        // the end of a stump has a face of its own, see Sever: here only its fur is soaked
+        [branch] if (kind != 3 && kind != 6 && kind != 7) {
           t = min(t, 1) * same;
           // light blows open little, plate keeps most of them out
           float h = saturate(t * 1.9) * lerp(0.42, 1, smoothstep(0.08, 0.55, heavy));
           if (h > A.x) { A.x = h; C.y = grain; }
-          A.y = max(A.y, smoothstep(0.95 + dot_, 0.30, abs(off - 0.45)) * (0.35 + 0.65 * smoothstep(0.25, 0.5, Fleck(q * 0.3 + seed + 5))) * (kind == 4 ? smoothstep(0.36, 0.48, Fleck(q * 0.21 + seed + 13)) : 1) * same * saturate(heavy * 2.5) * step(-0.8, off) * (kind == 7 ? 0.4 : q.y > 0 || kind == 4 ? 1 : 0.45));
+          A.y = max(A.y, smoothstep(0.95 + dot_, 0.30, abs(off - 0.45)) * (0.30 + 0.30 * smoothstep(0.0, 0.9, Fleck(q * 0.12 + seed + 5))) * (kind == 4 ? smoothstep(0.36, 0.48, Fleck(q * 0.21 + seed + 13)) : 1) * same * saturate(heavy * 2.5) * step(-0.8, off) * (kind == 7 ? 0.4 : q.y > 0 || kind == 4 ? 1 : 0.45));
         }
       }
     }
@@ -2264,11 +2795,11 @@ float4 BodyOf(float4 light, float2 uv, float3 p, float3 round_, uniform bool hur
         float near = length(float2(max(abs(q.x) - l * 0.75, 0) / (reach + 1.5), max(abs(q.y) - w * 0.6, 0) / (reach + 0.6))) * lerp(1.10, 0.62, smoothstep(-6, 8, down));
         float soak = saturate((1.05 - near + (painted - 0.5) * 0.75 + (rough - 0.5) * 0.7) * 2.2) * same;
         // only where it was hit, not on the arm that hangs in front of it. Close to the opening the opening counts
-        soak *= smoothstep(size * 0.55 + 7, size * 0.30 + 3, abs(z)) * lerp(0.72, 1, smoothstep(0, 2.5, off)) * (kind == 5 ? 0.85 : 1) * lerp(1, 0.62, smoothstep(2.5, 5, off));
+        soak *= (kind == 7 ? smoothstep(-size * 0.10, size * 0.55, z + (rough - 0.5) * 9) * 0.85 : smoothstep(size * 0.40 + 5, size * 0.20 + 2, abs(z))) * lerp(0.72, 1, smoothstep(0, 2.5, off)) * (kind == 5 ? 0.85 : 1) * lerp(1, 0.62, smoothstep(2.5, 5, off));
         // and what has run down since: each at its own pace, some wide and some narrow. Ice stops it
         float lane = Fleck(float2(aside * 0.40 + seed * 3, 0.7)), run = smoothstep(0.59, 0.70, lane + 0.05 * Fleck(float2(aside * 0.4, down * 0.12))) * smoothstep(l * 1.05 + 2, l * 0.35, abs(aside)) * smoothstep(-1, 3, down);
         float way_ = (4 + 44 * heavy) * saturate(0.25 + age * 0.2) * saturate(lane * 4.5 - 2.5) * (kind == 4 ? 0.35 : kind == 2 ? 0.3 : 1);
-        run *= smoothstep(way_, way_ * 0.75, down) * saturate(1.8 - abs(z) / (size + 4));
+        run *= smoothstep(way_, way_ * 0.75, down) * saturate(2.4 - abs(z) / (size * 0.35 + 4));
         // several stains become one
         A.z *= 1 - max(soak, run * 0.9) * lerp(0.55, 1, smoothstep(0.05, 0.35, heavy)) * (kind == 2 ? 0.26 : 1) * lerp(1, 0.85, saturate(age / 60));
       }
@@ -2373,6 +2904,8 @@ float4 BodyOf(float4 light, float2 uv, float3 p, float3 round_, uniform bool hur
     }
   }
 #ifdef GBUFFER
+  // GD3D11 leaves the shaded side of a body almost black, and then nobody can see who fights. Dark cloth gets the most, and only near the eye
+  c.rgb = lerp(c.rgb * 1.10 + 0.022 * (1 - saturate(A.x * 2)), c.rgb, smoothstep(900, 1500, length(p)));
   return float4(saturate(c.rgb), 1);
 #endif
   c.rgb = lerp(saturate(c.rgb), FogColor.rgb, FogColor.a * FogKept(FogRange.z > 0.5 ? length(p) : p.z, FogRange.x, FogRange.y));
@@ -2383,14 +2916,36 @@ float4 PS_Body(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD
 float4 PS_Skin(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 round_ : TEXCOORD2) : COLOR { return BodyOf(light, uv, p, round_, false); }
 
 // a limb that was cut off
-float4 PS_Piece(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 round_ : TEXCOORD2, float4 more : TEXCOORD3) : COLOR {
-  float4 c = ReliefColor(light, uv, p, round_, true, true);
-  float rough = Noises(uv * 5).x, flesh = smoothstep(0.14, 0.30, more.w + (rough - 0.5) * 0.24), bone = smoothstep(0.74, 0.82, more.w + (rough - 0.5) * 0.10);
-  float3 meat = lerp(float3(0.255, 0.050, 0.038), float3(0.060, 0.010, 0.010), smoothstep(0.35, 0.72, more.w)) * (0.6 + 0.8 * Noises(float2(more.w * 3, uv.x * 9)).x);
-  meat = lerp(meat, float3(0.40, 0.33, 0.23), bone) * light.rgb;
-  float grey = dot(c.rgb, kLight);
-  c.rgb = lerp(c.rgb, lerp(grey, c.rgb, 0.4) * float3(0.66, 0.17, 0.14), saturate(smoothstep(0.0, 0.12, more.w) + 0.6 * smoothstep(0.60, 0.74, rough)) * 0.9);
-  return float4(lerp(c.rgb, meat, flesh), 1);
+float4 PS_Piece(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 round_ : TEXCOORD2, float4 more : TEXCOORD3, float cap : TEXCOORD4) : COLOR {
+  // the cut face has its place in cm, and no picture
+  float4 c = ReliefColor(light, cap > 0.5 ? uv * 0.004 : uv, p, round_, true, true);
+  float rough = Noises(uv * 5).x, grey = dot(c.rgb, kLight);
+  // skin that is soaked at the cut
+  float soaked = 0.78 * smoothstep(0.18, 0.62, more.w * (1 + (rough - 0.5) * 1.2 + (Noises(uv * 31).y - 0.5) * 1.5));
+  float3 skin = lerp(c.rgb, lerp(grey, c.rgb, 0.4) * float3(0.92, 0.24, 0.19) + light.rgb * float3(0.030, 0.004, 0.003), soaked);
+  // yellow fur that is only half wet is brown, not orange
+  { float half_ = saturate(soaked * (0.78 - soaked) * 6.5); skin = lerp(skin, dot(skin, kLight) * float3(1.35, 0.92, 0.62), half_ * 0.6) * (1 - 0.30 * half_); }
+  // The face of the cut, uv in cm from its middle: strands of muscle, one bone that is not in the middle, a dark rim that is not even
+  float far_ = length(uv), torn = Noises(uv / 7 + 3.1).x - 0.5, fine = saturate(Noises(uv / 5).x * 0.6 + Noises(uv / 1.8).x * 0.7 * smoothstep(900, 250, length(p)) - 0.12), strand = Noises(float2(atan2(uv.y, uv.x) * 1.7, far_ / 5)).y;
+  float bone = smoothstep(0.03, -0.03, length(uv / max(cap, 1) - float2(0.04, 0.27)) - 0.15 * (1 + 2.6 * torn + 0.8 * (fine - 0.5))), pit = smoothstep(0.03, -0.02, length(uv / max(cap, 1) - float2(0.04, 0.27)) - 0.06 * (1 + 0.5 * torn));
+  float3 meat = lerp(float3(0.13, 0.028, 0.025), float3(0.30, 0.074, 0.060), saturate((fine * 0.95 + strand * 0.35 - 0.15 + torn * 0.8 - 0.45) * 1.5 + 0.45));
+  meat *= lerp(0.58, 1, smoothstep(0.0, 0.17, more.w + torn * 0.10));
+  meat = lerp(meat, lerp(float3(0.31, 0.21, 0.145) * (0.7 + 0.5 * fine), float3(0.20, 0.10, 0.07), pit * fine), bone * 0.75);
+  // below the skin a pale ring, and under the bone the windpipe
+  float ring_ = smoothstep(0.13, 0.19, more.w + torn * 0.05) * smoothstep(0.36, 0.27, more.w + torn * 0.08), pipe = length((uv / max(cap, 1) - float2(-0.03, -0.24)) * float2(1, 1.25));
+  meat = lerp(meat, float3(0.40, 0.20, 0.145) * (0.65 + 0.6 * fine), ring_ * 0.70);
+  meat = lerp(meat, float3(0.36, 0.17, 0.14) * (0.7 + 0.5 * fine), smoothstep(0.17, 0.145, pipe + torn * 0.03) * 0.85);
+  meat = lerp(meat, float3(0.035, 0.008, 0.008), smoothstep(0.125, 0.095, pipe + torn * 0.03));
+  // blood is dark, but never black
+  meat = max(meat, float3(0.085, 0.018, 0.015));
+  meat *= light.rgb;
+#ifdef GBUFFER
+  skin *= 1.20;
+  meat *= 1.30;
+#else
+  meat *= 0.80;
+#endif
+  return float4(lerp(skin, meat, step(0.5, cap)), 1);
 }
 
 // Broken slabs of ice that stick in a frozen wound. uv: cm around it and above the skin. more.w: its random number. light.a: how light the body is
@@ -2422,6 +2977,7 @@ float4 PS_Crystal(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCO
   return float4(saturate(c), 0.95 * smoothstep(-0.3, 1.5, uv.y + (Fleck(p.xy * 0.55) - 0.5) * 1.8));
 }
 
+// made anew: 1
 #ifdef VERTEX
 // ================================================================ plants of the game
 // the place of the root, w: height, 0 = leaves that are a part of the world, and nobody knows of which tree
@@ -2747,8 +3303,8 @@ float4 PS_Fog(float2 t : TEXCOORD0) : COLOR {
   float phase = 0.16 + 0.95 * pow(saturate(towards * 0.5 + 0.5), 6);
   float end = min(far_, 14000), night = Night();
   float3 sky = lerp(dot(Above.rgb, kLight), Above.rgb, 0.45) * 0.86 + float3(0.030, 0.040, 0.062) * night + float3(0.55, 0.62, 0.80) * Rain.x * Rain.w;
-  for (int i = 0; i < 22; i++) {
-    float s = (i + turn) / 22, at = end * s * s, step_ = end * 2 * s / 22;
+  for (int i = 0; i < 16; i++) {
+    float s = (i + turn) / 16, at = end * s * s, step_ = end * 2 * s / 16;
     float3 q = eye + w * at;
     float over = q.y - FogSet.x;
     float low = exp(-max(over, 0) / FogSet.y) * smoothstep(-900, -200, over);
@@ -3005,4 +3561,64 @@ float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
   float n = frac(52.9829189 * frac(dot(t / Pixel.xy + More.y * 5.588238, float2(0.06711056, 0.00583715))));
   // not below zero: some renderers keep such colors and stumble over them later
   return float4(max(c + (n - 0.5) / 255, 0), 1);
+}
+
+// What flies away from a blow and shines: sparks, embers, light. See Glow in Sparks.cpp. x: 1 = the light that falls on what is around it, z: size of a pixel
+float4 GlowSet : register(c98);
+void VS_Glow(float2 k : POSITION, float4 at : TEXCOORD0, float4 along : TEXCOORD1, float4 tone : TEXCOORD2, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 color : TEXCOORD1, out float4 mid : TEXCOORD2) {
+  float3 eye = float3(World[0].w, World[1].w, World[2].w), p = FromWorld(at.xyz - eye), v = FromWorld(along.xyz);
+  float long_ = length(v), size = at.w;
+  mid = float4(p, size);
+  color = tone;
+  [branch] if (along.w > 0.5) {
+    // a flame: stands on its place and leans with the wind
+    float3 rise = v, side_ = normalize(cross(rise, normalize(p)) + float3(0.0001, 0, 0));
+    p += side_ * k.x * size + rise * (k.y * 0.5 + 0.5);
+    t = float4(k.x, k.y * 0.5 + 0.5, 3, size);
+  }
+  else  [branch] if (GlowSet.x > 0.5) { p.xy += k * size; t = float4(k, 1, size); }
+  else {
+    // never smaller than a pixel: less bright instead
+    float wide = max(size, p.z * View.w * GlowSet.z * (tone.w > 0.6 ? 1.7 : 0.8)), thin = tone.w > 0.6 ? 1 : size / wide;
+    color.rgb *= thin * 0.75 + thin * thin * 0.25;
+    float3 ahead = long_ > 0.05 ? v / long_ : float3(0, 1, 0), side = cross(ahead, normalize(p));
+    float l = length(side);
+    side = l > 0.05 ? side / l : float3(1, 0, 0);
+    if (long_ <= 0.05) ahead = float3(0, 1, 0);
+    p += side * k.x * wide * 4 + ahead * k.y * (long_ + wide * 4);
+    t = float4(k, wide * 4 / (long_ + wide * 4), size);
+  }
+  o = mid.z < 8 ? float4(0, 0, -2, 1) : float4(p.x / View.z, p.y / View.w, p.z * 0.5, p.z);
+}
+float4 PS_Glow(float4 t : TEXCOORD0, float4 color : TEXCOORD1, float4 mid : TEXCOORD2, float2 at : VPOS) : COLOR {
+  float2 s = (at + HALF) * GlowSet.w * float2(View.w / View.z, 1);
+  float d = Raw(s), z = Sky(d) ? 1e5 : Far(d);
+  [branch] if (GlowSet.x > 0.5) {
+    float3 v = Place(s, z) - mid.xyz;
+    float near = saturate(1 - length(v) / mid.w);
+    // what faces the light gets most of it, ground that it only grazes gets little
+    float3 here = Place(s, z), a = Place(s + float2(GlowSet.w * View.w / View.z, 0), Far(Raw(s + float2(GlowSet.w * View.w / View.z, 0)))) - here, b = Place(s + float2(0, GlowSet.w), Far(Raw(s + float2(0, GlowSet.w)))) - here, n = normalize(cross(a, b) + float3(0, 0, 0.0001));
+    if (dot(n, here) > 0) n = -n;
+    float faces = 0.30 + 1.25 * saturate(dot(n, -normalize(v + 0.001)));
+    return float4(color.rgb * min(near * sqrt(near) * faces * 1.35, 0.95), 0);
+  }
+  [branch] if (t.z > 2) {
+    // tongues that rise, tear off and get red. Coarse, like the fires of the game
+    float2 f = float2(floor(t.x * 20 + 0.5) / 20, floor(t.y * 36 + 0.5) / 36);
+    f = lerp(f, t.xy, 0.65);
+    float time = GlowSet.y, own = color.a * 37;
+    f.x += (Noises(float2(own, f.y * 1.5 - time * 1.9)).x - 0.5) * 1.1 * f.y;
+    float n = Noises(float2(f.x * 1.5 + own, f.y * 1.9 - time * 2.7)).x * 0.62 + Noises(float2(f.x * 3.4 + own * 2, f.y * 4.2 - time * 4.3)).y * 0.38;
+    float body = (1 - f.y) * 1.25 * (1 - pow(abs(f.x) * (0.75 + 0.8 * f.y), 1.6)) + (n - 0.62) * 1.25;
+    float a = smoothstep(0.02, 0.42, body) * saturate((1 - abs(t.x)) * 4) * smoothstep(0, 0.22, t.y + (n - 0.5) * 0.15), seen_ = saturate((z - mid.z + 14) / 14);
+    float3 fire = lerp(float3(0.62, 0.10, 0.012), float3(1.0, 0.46, 0.085), smoothstep(0.10, 0.45, body));
+    fire = lerp(fire, float3(1.12, 0.86, 0.38), smoothstep(0.42, 0.85, body));
+    return float4(fire * color.rgb * a * seen_ * 0.72, 0);
+  }
+  // round ends: how far it is from the line in the middle
+  float over = max(abs(t.y) - (1 - t.z), 0) / max(t.z, 0.001), r = length(float2(t.x, over));
+  clip(1 - r);
+  // grass in front of the arms of lightning does not hide them
+  float seen = max(saturate((z - mid.z + 5) / 5), saturate(color.a) * step(mid.z - z, 60)), core = saturate(1.5 - r * 4), halo = pow(1 - r, 3) * 0.26;
+  return float4(color.rgb * (core + halo) * seen * (t.z < 0.9 ? 0.55 + 0.45 * t.y : 1), 0);
 }

@@ -18,10 +18,12 @@ namespace ENGINE {
     float night = 1;
     // the shader over the picture
     bool shader = true;
+    // blades that lock when a blow is parried, and all sparks of steel. Off until the player wants it
+    bool parry = false;
     float shadows = 1, clarity = 1, sharpness = 1, colors = 1, glow = 1;
     // the last two need a depth map
     float edges = 1, corners = 1, sky = 1, rays = 1, air = 1, lamps = 1, bounce = 1;
-    float water = 1, wet = 1, mist = 1, talk = 1, wind = 1, clouds = 1, relief = 1, gloss = 1, skin = 1, materials = 1, contact = 1, fog = 1, waves = 1, ground = 1, round = 1, scale = 1, wounds = 1, clutter = 1, life = 1, sunShadows = 1, grass = 1, inside = 1, glowAir = 1, sparks = 1, dust = 1, fireflies = 1, haze = 1, fireShadows = 1, daylight = 1, beams = 1, steady = 1, detail = 1, litter = 1, rocks = 1;
+    float water = 1, wet = 1, mist = 1, talk = 1, wind = 1, clouds = 1, relief = 1, gloss = 1, skin = 1, materials = 1, contact = 1, fog = 1, waves = 1, ground = 1, round = 1, scale = 1, wounds = 1, marks = 1, dents = 1, impact = 1, shake = 1, clutter = 1, life = 1, sunShadows = 1, grass = 1, grassFar = 1, inside = 1, glowAir = 1, sparks = 1, dust = 1, fireflies = 1, haze = 1, fireShadows = 1, daylight = 1, beams = 1, steady = 1, detail = 1, litter = 1, rocks = 1;
     // Gothic I: the sky of the game with its barrier, instead of our clouds
     bool valley = true;
     // Gothic I: how far the world is drawn. 0 = as the game does, 1 = the whole map
@@ -89,8 +91,13 @@ namespace ENGINE {
   // Wounds.cpp: around the drawing of a body
   int Wounds_Begin(zCVob* vob, const Place& place, float (*out)[4], bool* dry, float* person);
   void Wounds_End();
+  void Wounds_Fold();
+  void Wounds_Unfold();
   // GD3D11: this body has been drawn, its pictures are known
   void Wounds_Names(const void* vob);
+  // i-th one who is drawn a little beside its place
+  void Wounds_Moved(bool on);
+  bool Wounds_Apart(int i, const void*& who, float off[3], float& turn);
   // before a body is drawn: where its weapon is
   void Wounds_Track(zCVob* vob);
   // for tests: 0 blade, 1 point, 2 club, 3 fire, 4 cold, 5 claws, 6 lightning
@@ -125,6 +132,7 @@ namespace ENGINE {
   void Post_Plant(const float at[4], float much, bool tree);
   bool Post_OwnWind();
   // the next thing is a body of a person or an animal, with so many wounds: three rows each, see PS_Body. dry: no blood in it. count < 0: no body
+  bool Post_BodyWarm11();
   void Post_Body(int count, const float (*wounds)[4], bool dry, float person = 0, const float* sky = nullptr);
   void Post_Detail(int kind, bool world);
   // 0 stone, 1 soil, 2 wood, 3 cloth and leather, 4 metal, 5 bark: how it sends light back
@@ -158,6 +166,8 @@ namespace ENGINE {
   void Post_Late(const View& view, const Sun& sun, const Place& place);
   // for tests: writes the picture as it is now to a file (.bmp)
   // for tests (ZVISUALS_TIMES): says when a part of the work takes long
+  // ZVISUALS_DIRECT=1, for tests: large buffers that DXVK can write into without a second copy
+  inline DWORD LargeUse() { static const bool direct = GetEnvironmentVariableA("ZVISUALS_DIRECT", nullptr, 0) > 0; return 0x8 | (direct ? 0x200 : 0); } // D3DUSAGE_WRITEONLY, D3DUSAGE_DYNAMIC
   struct Watch {
     const char* const name;
     LARGE_INTEGER begin;
@@ -176,6 +186,8 @@ namespace ENGINE {
   // the shader as text, or the file that replaces it
   std::string ShaderSource();
 
+  // pictures of the game for fur and feathers of small animals
+  bool Post_HasFur();
   // is the picture drawn by GD3D11
   bool Post_Is11();
 }

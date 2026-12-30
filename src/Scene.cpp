@@ -7,6 +7,9 @@
 #include <unordered_map>
 #include <unordered_set>
 #include "Scene.h"
+#include "Dents.h"
+#include "Impact.h"
+#include "Marks.h"
 #include "Visuals.h"
 
 namespace ENGINE {
@@ -742,9 +745,46 @@ int Scene_Items(const float eye[3], float out[16][4]) {
   return found;
 }
 
+// everybody near the eye: 8 middles as seen from the eye, 8 halves of the size, 8 ways since the last call. For the smoothing over time
+void Scene_Movers(const float eye[3], float out[24][4]) {
+  if (!ogame || !ogame->GetGameWorld() || !ogame->GetGameWorld()->voblist_npcs) return;
+  struct Near { float way; oCNpc* npc; };
+  static std::vector<Near> all;
+  static std::unordered_map<const void*, zVEC3> were, are;
+  all.clear();
+  are.clear();
+  int guard = 0;
+  for (auto* l = ogame->GetGameWorld()->voblist_npcs->GetNextInList(); l && guard < 4000; l = l->GetNextInList(), guard++) {
+    oCNpc* n = l->GetData();
+    if (!n || !n->homeWorld) continue;
+    const zVEC3 p = n->GetPositionWorld();
+    const float way = (p[0] - eye[0]) * (p[0] - eye[0]) + (p[1] - eye[1]) * (p[1] - eye[1]) + (p[2] - eye[2]) * (p[2] - eye[2]);
+    if (way < 3000.0f * 3000.0f) all.push_back({ way, n });
+  }
+  std::sort(all.begin(), all.end(), [](const Near& a, const Near& b) { return a.way < b.way; });
+  for (size_t i = 0; i < all.size(); i++) {
+    oCNpc* n = all[i].npc;
+    const zVEC3 p = n->GetPositionWorld();
+    are[n] = p;
+    if (i >= 8) continue;
+    const zTBBox3D& b = n->bbox3D;
+    for (int k = 0; k < 3; k++) {
+      // weapons and tails reach out of the box. The ground below the feet does not move
+      const float low = b.mins[k] + (k == 1 ? 4.0f : -45.0f), high = b.maxs[k] + (k == 1 ? 60.0f : 45.0f);
+      out[i][k] = (low + high) / 2 - eye[k];
+      out[8 + i][k] = (high - low) / 2;
+    }
+    const auto it = were.find(n);
+    if (it != were.end()) for (int k = 0; k < 3; k++) { const float d = p[k] - it->second[k]; out[16 + i][k] = fabsf(d) < 100 ? d : 0; }
+  }
+  were.swap(are);
+}
+
+static float g_slim[8] = {};
+void Scene_Slim(float feet[][4]) { for (int i = 0; i < 8; i++) feet[i][3] = std::min(feet[i][3], g_slim[i]); }
 int Scene_Feet(const float eye[3], float out[8][4], float speed[8]) {
   if (!ogame || !ogame->GetGameWorld() || !ogame->GetGameWorld()->voblist_npcs) return 0;
-  struct Foot { float way, x, y, z, wide; const void* who; };
+  struct Foot { float way, x, y, z, wide; const void* who; float slim; };
   static std::vector<Foot> all;
   all.clear();
   int guard = 0;
@@ -753,11 +793,19 @@ int Scene_Feet(const float eye[3], float out[8][4], float speed[8]) {
     if (!n || !n->homeWorld) continue;
     const zTBBox3D& b = n->bbox3D;
     const float x = (b.mins[0] + b.maxs[0]) / 2, z = (b.mins[2] + b.maxs[2]) / 2, dx = x - eye[0], dz = z - eye[2], way = dx * dx + dz * dz;
-    if (way < 2200.0f * 2200.0f) all.push_back({ way, x, b.mins[1], z, std::clamp(std::max(b.maxs[0] - b.mins[0], b.maxs[2] - b.mins[2]) * 0.55f, 40.0f, 170.0f), n });
+    // Who leaps or bites reaches below the ground with a leg. The ground itself says where it is
+    float low = b.mins[1];
+    if (n->groundPoly) {
+      const zTPlane& plane = n->groundPoly->polyPlane;
+      const zVEC3& on = n->groundPoly->vertex[0]->position;
+      if (fabsf(plane.normal[1]) > 0.5f) { const float y = on[1] - (plane.normal[0] * (x - on[0]) + plane.normal[2] * (z - on[2])) / plane.normal[1]; if (y > low && y < low + 90) low = y; }
+    }
+    if (way < 2200.0f * 2200.0f) all.push_back({ way, x, low, z, std::clamp(std::max(b.maxs[0] - b.mins[0], b.maxs[2] - b.mins[2]) * 0.55f, 40.0f, 170.0f), n, n->GetAttribute(0) > 0 ? 1000.0f : std::clamp(std::min(b.maxs[0] - b.mins[0], b.maxs[2] - b.mins[2]) * 0.38f, 20.0f, 60.0f) });
   }
   std::sort(all.begin(), all.end(), [](const Foot& a, const Foot& b) { return a.way < b.way; });
   const int count = std::min((int)all.size(), 8);
   for (int i = 0; i < count; i++) { out[i][0] = all[i].x; out[i][1] = all[i].y; out[i][2] = all[i].z; out[i][3] = all[i].wide; }
+  for (int i = 0; i < 8; i++) g_slim[i] = i < count ? all[i].slim : 1000;
   // where they were a moment ago
   struct Trace { float x = 0, z = 0, speed = 0; ULONGLONG time = 0; };
   static std::unordered_map<const void*, Trace> traces;
@@ -776,7 +824,15 @@ int Scene_Feet(const float eye[3], float out[8][4], float speed[8]) {
   return count;
 }
 
+static std::unordered_map<unsigned, std::vector<Trunk>> g_trunks;
+static unsigned g_trunkWorld = 0;
+const std::vector<Trunk>& Scene_Trunks(int x, int z) {
+  static const std::vector<Trunk> none;
+  const auto it = g_trunkWorld == Scene_Known() ? g_trunks.find(Key(x, z)) : g_trunks.end();
+  return it == g_trunks.end() ? none : it->second;
+}
 bool Scene_CopyClutter(int x, int z, ClutterSource& out) {
+  if (g_trunkWorld != Scene_Known()) { g_trunkWorld = Scene_Known(); g_trunks.clear(); }
   out = {};
   out.sea = Scene_Sea();
   const auto cell = g_cells.find(Key(x, z));
@@ -824,6 +880,7 @@ bool Scene_CopyClutter(int x, int z, ClutterSource& out) {
       if (leaves && at[0] >= x * kCell && at[0] < (x + 1) * kCell && at[2] >= z * kCell && at[2] < (z + 1) * kCell) out.trunks.push_back({ at[0], v->bbox3D.mins[1], at[2], std::clamp((v->bbox3D.maxs[1] - v->bbox3D.mins[1]) * 0.025f, 12.0f, 45.0f) });
     }
   }
+  g_trunks[Key(x, z)] = out.trunks;
   return !out.all.empty();
 }
 bool Scene_BestPlace(int kind, int number, float at[3]) {
@@ -916,7 +973,7 @@ float Scene_Low(const float at[3]) {
 void Scene_Steps(const float eye[3], std::vector<Step>& out) {
   out.clear();
   if (!ogame || !ogame->GetGameWorld() || !ogame->GetGameWorld()->voblist_npcs) return;
-  struct Trace { float x = 0, z = 0; bool left = false, known = false; };
+  struct Trace { float x = 0, z = 0; bool left = false, known = false; float wornX = 0, wornZ = 0, aheadX = 0, aheadZ = 1; };
   static std::unordered_map<const void*, Trace> traces;
   if (traces.size() > 300) traces.clear();
   int guard = 0;
@@ -929,7 +986,17 @@ void Scene_Steps(const float eye[3], std::vector<Step>& out) {
     Trace& t = traces[n];
     const zTBBox3D& b = n->bbox3D;
     const float large = std::max({ b.maxs[0] - b.mins[0], b.maxs[1] - b.mins[1], b.maxs[2] - b.mins[2] }), stride = std::clamp(large * 0.40f, 35.0f, 110.0f), mx = at[0] - t.x, mz = at[2] - t.z, way = mx * mx + mz * mz;
-    if (!t.known || way > 400.0f * 400.0f) { t = { at[0], at[2], false, true }; continue; }
+    if (!t.known || way > 400.0f * 400.0f) { t = { at[0], at[2], false, true, at[0], at[2], ahead[0], ahead[2] }; continue; }
+    // Who fights tramples the ground: with each step, and also when he only turns on the spot. Who walks through with a weapon in his hand does not
+    if (n->GetWeaponMode() != 0 && Marks_Time() - Impact_LastBlow() < 10) {
+      const float wx = at[0] - t.wornX, wz = at[2] - t.wornZ, turned = fabsf(ahead[0] * t.aheadZ - ahead[2] * t.aheadX);
+      if (sqrtf(wx * wx + wz * wz) + turned * 35 > 26) {
+        t.wornX = at[0]; t.wornZ = at[2]; t.aheadX = ahead[0]; t.aheadZ = ahead[2];
+        zCMaterial* const on = n->groundPoly->material;
+        if (on->matGroup != zMAT_GROUP_WATER && !n->groundPoly->flags.sectorPoly && !IsRock(on) && (Dense(on).dense > 0 || Lies(on).stones > 0)) { const float here[3] = { at[0], b.mins[1], at[2] }; Dents_Wear(here, 0.20f, std::clamp(large * 0.12f, 16.0f, 30.0f)); }
+      }
+    }
+    else { t.wornX = at[0]; t.wornZ = at[2]; }
     if (way < stride * stride) continue;
     t.x = at[0]; t.z = at[2]; t.left = !t.left;
     const zTPlane& plane = n->groundPoly->polyPlane;
@@ -956,8 +1023,63 @@ void Scene_Steps(const float eye[3], std::vector<Step>& out) {
     s.size = std::clamp(large * 0.075f, 5.0f, 20.0f);
     const zCOLOR color = n->groundPoly->material->color;
     s.color[0] = color.r / 255.0f; s.color[1] = color.g / 255.0f; s.color[2] = color.b / 255.0f;
-    if (s.soft > 0) out.push_back(s);
+    s.who = n;
+    out.push_back(s);
   }
+}
+// what grows and lives on it, by the name of its picture
+static int LandOf(zCMaterial* m, bool sector) {
+  if (!m) return LAND_NONE;
+  if (m->matGroup == zMAT_GROUP_WATER) return LAND_WATER;
+  if (!m->texture) return LAND_NONE;
+  static std::unordered_map<zCTexture*, int> known;
+  static unsigned world = 0;
+  if (world != Scene_Known()) { world = Scene_Known(); known.clear(); }
+  int land;
+  const auto it = known.find(m->texture);
+  if (it != known.end()) land = it->second;
+  else {
+    const zSTRING name = m->texture->GetObjectName();
+    const char* text = name.ToChar();
+    auto has = [&](std::initializer_list<const char*> parts) { for (const char* p : parts) if (text && strstr(text, p)) return true; return false; };
+    const Growth grows = Dense(m);
+    const Strewn lies = Lies(m);
+    if (has({ "SNOW", "SCHNEE", "ICE_", "_ICE", "EIS" })) land = LAND_SNOW;
+    else if (has({ "SWAMP", "SUMPF", "MOOR", "MUD", "SCHLAMM" })) land = LAND_SWAMP;
+    else if (has({ "SAND", "STRAND", "BEACH", "DESERT", "DUENE" })) land = LAND_SAND;
+    else if (grows.forest || lies.leaves > 0.4f) land = LAND_FOREST;
+    else if (grows.dense > 0) land = LAND_MEADOW;
+    else if (has({ "WOOD", "HOLZ", "DIELE", "PLANK", "BARK", "BALKEN" })) land = LAND_WOOD;
+    else if (IsRock(m)) land = LAND_ROCK;
+    else if (lies.stones > 0) land = LAND_EARTH;
+    else land = LAND_HOUSE;
+    static const bool test = GetEnvironmentVariableA("ZVISUALS_TEST", nullptr, 0) > 0;
+    static const char* const kLands[] = { "nothing", "meadow", "forest", "sand", "earth", "rock", "swamp", "snow", "house", "wood", "water" };
+    if (test) Log("TEST land: %s is %s", text ? text : "?", kLands[land]);
+    known[m->texture] = land;
+  }
+  return sector && land != LAND_WOOD && land != LAND_ROCK ? LAND_HOUSE : land;
+}
+bool Scene_Trace(const float from[3], const float way[3], SceneHit& out, bool water, bool things) {
+  zCWorld* world = ogame ? ogame->GetGameWorld() : nullptr;
+  const int how = zTRACERAY_STAT_POLY | zTRACERAY_POLY_NORMAL | (things ? 0 : zTRACERAY_VOB_IGNORE) | zTRACERAY_POLY_IGNORE_TRANSP | (water ? zTRACERAY_POLY_TEST_WATER : 0);
+  if (!world || !world->bspTree.bspRoot || !world->TraceRayNearestHit(zVEC3(from[0], from[1], from[2]), zVEC3(way[0], way[1], way[2]), (zCVob*)nullptr, things ? how | zTRACERAY_VOB_IGNORE_CHARACTER : how)) return false;
+  const auto& r = world->traceRayReport;
+  float l = 0, facing = 0;
+  for (int i = 0; i < 3; i++) { out.at[i] = r.foundIntersection[i]; out.n[i] = r.foundPolyNormal[i]; l += out.n[i] * out.n[i]; facing += out.n[i] * way[i]; }
+  l = l > 0.0001f ? (facing > 0 ? -1 : 1) / sqrtf(l) : 0;
+  if (l == 0) { out.n[0] = out.n[2] = 0; out.n[1] = 1; } else for (float& v : out.n) v *= l;
+  zCPolygon* const p = r.foundVob ? nullptr : r.foundPoly;
+  out.light = 1; out.land = LAND_NONE; out.grassy = out.inside = false;
+  out.color[0] = 0.35f; out.color[1] = 0.30f; out.color[2] = 0.24f;
+  if (!p || !p->material) return true;
+  out.inside = p->flags.sectorPoly != 0;
+  out.land = LandOf(p->material, out.inside);
+  out.grassy = out.n[1] > 0.55f && !out.inside && Dense(p->material).dense > 0;
+  if (p->feature && p->feature[0]) out.light = p->feature[0]->lightStat.r / 255.0f;
+  const zCOLOR c = p->material->color;
+  out.color[0] = c.r / 255.0f; out.color[1] = c.g / 255.0f; out.color[2] = c.b / 255.0f;
+  return true;
 }
 int Scene_Dead(const float eye[3], float (*out)[4], int most) {
   int count = 0, guard = 0;

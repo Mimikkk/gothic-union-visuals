@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include "Scene.h"
 #include "Shadow.h"
+#include "Dents.h"
 
 namespace ENGINE {
 
@@ -20,7 +21,7 @@ template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr;
 struct GroundPoint { float x, y, z, u, v; DWORD set; };
 struct GroundPart { const void* picture; UINT from, triangles, lowest, count; int kind; };
 struct GroundMade { std::vector<GroundPoint> points; std::vector<DWORD> corners; std::vector<GroundPart> parts; };
-struct GroundCell { IDirect3DVertexBuffer9* points = nullptr; IDirect3DIndexBuffer9* corners = nullptr; std::vector<GroundPart> parts; bool ready = false; std::future<GroundMade> work; };
+struct GroundCell { IDirect3DVertexBuffer9* points = nullptr; IDirect3DIndexBuffer9* corners = nullptr; std::vector<GroundPart> parts; bool ready = false; std::future<GroundMade> work; unsigned dents = 0; };
 static std::unordered_map<unsigned, GroundCell> g_ground;
 static IDirect3DVertexDeclaration9* g_groundLayout = nullptr;
 static unsigned g_groundWorld = 0;
@@ -33,8 +34,15 @@ static unsigned long long Spot(const float* p) {
 }
 static unsigned long long BoxOf(float x, float y, float z) { return (unsigned long long)((int)floorf(x / 100) & 0xFFFFF) << 40 | (unsigned long long)((int)floorf(y / 100) & 0xFFFFF) << 20 | (unsigned long long)((int)floorf(z / 100) & 0xFFFFF); }
 
-static GroundMade Build(const std::vector<GroundTriangle>& from) {
+static GroundMade Build(const std::vector<GroundTriangle>& from, const std::vector<LargeDent>& dents) {
   GroundMade made;
+  // how long an edge may be, squared. It depends on nothing but the edge, so both of its triangles are cut in the same place
+  auto limit = [&](const float* p, const float* q) {
+    float least = kFine;
+    const float x = (p[0] + q[0]) / 2, z = (p[2] + q[2]) / 2, half = sqrtf((p[0] - q[0]) * (p[0] - q[0]) + (p[2] - q[2]) * (p[2] - q[2])) / 2;
+    for (const LargeDent& d : dents) { const float away = sqrtf((x - d.x) * (x - d.x) + (z - d.z) * (z - d.z)) - half - d.reach; least = std::min(least, 6.5f + std::max(away, 0.0f) * 0.35f); }
+    return least * least * 2;
+  };
   std::unordered_map<unsigned long long, int> edges;
   auto edge = [](unsigned long long a, unsigned long long b) { return a < b ? a * 31 + b : b * 31 + a; };
   for (const auto& t : from) for (int i = 0; i < 3; i++) edges[edge(Spot(t.p[i]), Spot(t.p[(i + 1) % 3]))]++;
@@ -75,8 +83,8 @@ static GroundMade Build(const std::vector<GroundTriangle>& from) {
       todo.pop_back();
       int longest = 0;
       float most = 0;
-      for (int k = 0; k < 3; k++) { const float* p = a.c[k].at, * q = a.c[(k + 1) % 3].at; const float l = (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2]); if (l > most + 0.01f) { most = l; longest = k; } }
-      if (most > kFine * kFine * 2) {
+      for (int k = 0; k < 3; k++) { const float* p = a.c[k].at, * q = a.c[(k + 1) % 3].at; const float l = (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2]); if (l > most + 0.01f && l > limit(p, q)) { most = l; longest = k; } }
+      if (most > 0) {
         const int x = longest, y = (x + 1) % 3, z = (x + 2) % 3;
         Corner m;
         for (int c = 0; c < 5; c++) m.at[c] = (a.c[x].at[c] + a.c[y].at[c]) / 2;
@@ -118,6 +126,7 @@ bool Ground_Near(IDirect3DDevice9* device, const Place& place) {
       const GroundMade made = c.work.get();
       busy = true;
       const UINT a = (UINT)(made.points.size() * sizeof(GroundPoint)), b = (UINT)(made.corners.size() * 4);
+      Clear(c);
       void* to = nullptr;
       if (a && b && SUCCEEDED(device->CreateVertexBuffer(a, D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT, &c.points, nullptr)) && SUCCEEDED(c.points->Lock(0, a, &to, 0))) {
         memcpy(to, made.points.data(), a);
@@ -129,6 +138,16 @@ bool Ground_Near(IDirect3DDevice9* device, const Place& place) {
       if (test) Log("TEST ground: %u points, %u triangles, %u pictures", (unsigned)made.points.size(), (unsigned)made.corners.size() / 3, (unsigned)made.parts.size());
     }
     else if (std::max(abs(x - cx), abs(z - cz)) > 2) { Clear(c); it = g_ground.erase(it); continue; }
+    // something has torn it up: once more, with small triangles there. Until then the old one stays
+    else if (!busy && c.points && !Memory_Tight()) {
+      std::vector<LargeDent> dents;
+      const unsigned now = Dents_Large(x * kCell, z * kCell, (x + 1) * kCell, (z + 1) * kCell, &dents);
+      if (now && now != c.dents) {
+        c.dents = now;
+        auto from = std::make_shared<std::vector<GroundTriangle>>();
+        if (Scene_CopyGround(x, z, *from)) { c.work = std::async(std::launch::async, [from, dents] { return Build(*from, dents); }); busy = true; }
+      }
+    }
     any |= c.points != nullptr;
     ++it;
   }
@@ -138,7 +157,9 @@ bool Ground_Near(IDirect3DDevice9* device, const Place& place) {
     c.ready = true;
     auto from = std::make_shared<std::vector<GroundTriangle>>();
     if (!Scene_CopyGround(x, z, *from)) continue;
-    c.work = std::async(std::launch::async, [from] { return Build(*from); });
+    std::vector<LargeDent> dents;
+    c.dents = Dents_Large(x * kCell, z * kCell, (x + 1) * kCell, (z + 1) * kCell, &dents);
+    c.work = std::async(std::launch::async, [from, dents] { return Build(*from, dents); });
     busy = true;
   }
   return any;

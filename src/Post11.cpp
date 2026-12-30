@@ -324,32 +324,34 @@ static void Inside(ID3D11RenderTargetView* const* targets, int count, void (*dra
   if (g_debug) TellErrors();
   Device11::Leave();
 }
+// for tests: ZVISUALS_SKIP11 = 1 nothing of ours among the solid things, 2 no early part, 4 no water, 8 no late part
+static bool Skip11(int part) { static const int skip = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_SKIP11", v, sizeof(v)) > 0 ? atoi(v) : 0; }(); return (skip & part) != 0; }
 static void EndSolid() {
   if (g_step != SOLID) return;
   Watch11("solid");
   EndMaterials();
   ReadProjection();
   g_step = LIGHT;
-  if (!g_solidDone && g_projection[1] > 0) { g_solidDone = true; if (Tracing()) Log("TRACE ==== our things"); Inside(g_solid, 3, Post11_Solid); }
+  if (!g_solidDone && g_projection[1] > 0) { g_solidDone = true; if (Skip11(1)) return; if (Tracing()) Log("TRACE ==== our things"); Inside(g_solid, 3, Post11_Solid); }
 }
 static void Early() {
   if (g_earlyDone || !g_picture) return;
   g_earlyDone = true;
   if (Tracing()) Log("TRACE ==== early");
-  if (g_projection[1] > 0) Inside(&g_picture, 1, Post11_Early);
+  if (g_projection[1] > 0 && !Skip11(2)) Inside(&g_picture, 1, Post11_Early);
 }
 static void EndWater() {
   if (!g_waterNow) return;
   g_waterNow = false;
   if (Tracing()) Log("TRACE ==== water");
-  if (g_projection[1] > 0 && g_picture) Inside(&g_picture, 1, Post11_Water);
+  if (g_projection[1] > 0 && g_picture && !Skip11(4)) Inside(&g_picture, 1, Post11_Water);
 }
 static void Late() {
   if (g_lateDone || !g_picture || !g_earlyDone) return;
   g_lateDone = true;
   g_step = DONE;
   if (Tracing()) Log("TRACE ==== late");
-  if (g_projection[1] > 0) Inside(&g_picture, 1, Post11_Last);
+  if (g_projection[1] > 0 && !Skip11(8)) Inside(&g_picture, 1, Post11_Last);
 }
 
 static void OnTargets(UINT n, ID3D11RenderTargetView* const* t, ID3D11DepthStencilView* depth) {

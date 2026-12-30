@@ -7,9 +7,12 @@ Light, weather, water and plants for *Gothic I*, *Gothic II: Night of the Raven*
 - Shadows of the sun, of people and of nearby fires
 - Nights in which you can see something
 - Clouds, sea waves, waterfalls, puddles after rain
-- Grass, ferns, leaves, trees that move in the wind
+- Grass, ferns, leaves, trees that move in the wind. You set how far away grass is drawn
 - Stone, walls and ground with depth
 - Wounds where a weapon hits: cuts, holes, burns and frost
+- Fights that leave traces: bloody, burnt and frozen grass, blood on stone, torn ground, burning meadows
+- Blows with weight: the blade stops in the body. If you want, swords lock in a parry and steel throws sparks
+- Small animals that live where they belong and flee from you
 - Gothic I: the whole map can be seen, and the magic barrier stays in the sky
 
 **F7** opens the settings, with a slider for each effect and one for the hour of the day, and buttons for the weather. **F8** switches everything off and on.
@@ -27,7 +30,7 @@ Light, weather, water and plants for *Gothic I*, *Gothic II: Night of the Raven*
 | Gothic II: Night of the Raven 2.6 with [Union](https://worldofplayers.ru/threads/40376/) | `-Gothic2-Archolos.zip` |
 | Gothic I 1.08k_mod with Union | `-Gothic1.zip` |
 
-To uninstall, delete `System\Autorun\zVisuals.dll`. Saves do not change.
+To uninstall, delete `System\Autorun\zVisuals.dll`. Saves still work without it. A folder of a save may hold a small extra file, `ZVISUALS.SAV`, with the traces of fights.
 
 ## With GD3D11
 

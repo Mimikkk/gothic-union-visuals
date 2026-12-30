@@ -13,6 +13,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "Traces.h"
 #include "Visuals.h"
 
 namespace ENGINE {
@@ -81,9 +82,10 @@ static const Entry kEntries[] = {
   P("WetGround", wet, "Wet ground", "Mokra ziemia", "Puddles and dark ground after rain", "Kałuże i ciemna ziemia po deszczu"),
   T("Ground and surfaces", "Ziemia i powierzchnie"),
   P("Grass", grass, "Grass", "Trawa", "Grass and plants on the ground", "Trawa i rośliny na ziemi"),
+  P("GrassDistance", grassFar, "Distance of the grass", "Zasięg trawy", "How far away grass is drawn. 100 = about 90 m. More takes memory and time", "Jak daleko widać trawę. 100 = około 90 m. Więcej zajmuje pamięć i spowalnia grę"),
   P("GroundCover", litter, "Stones and leaves", "Kamyki i liście", "Small stones and leaves on the ground", "Małe kamienie i liście na ziemi"),
   P("Clutter", clutter, "Undergrowth", "Runo i drobiazgi", "Ferns, bushes, mushrooms, ivy, reeds, dripstone, footprints", "Paprocie, krzewy, grzyby, bluszcz, trzcina, stalaktyty, ślady stóp"),
-  P("Life", life, "Small animals", "Drobne zwierzęta", "Butterflies, dragonflies, birds, fish and flies", "Motyle, ważki, ptaki, ryby i muchy"),
+  P("Life", life, "Small animals", "Drobne zwierzęta", "They live where they belong and flee: butterflies, moths, birds, crabs, frogs, hares, bats and more", "Żyją tam, gdzie ich miejsce, i uciekają: motyle, ćmy, ptaki, kraby, żaby, zające, nietoperze i inne"),
   P("RockShape", rocks, "Shape of rocks", "Kształt skał", "Cliffs, walls and roofs are not flat any more", "Skały, mury i dachy nie są już płaskie"),
   P("GroundShape", ground, "Shape of the ground", "Kształt terenu", "Meadows, sand and paths have bumps and hollows", "Łąki, piasek i ścieżki mają garby i dołki"),
   P("RoundBodies", round, "Rounder bodies", "Gładsze postacie i pnie", "People, animals and trunks close by lose their corners", "Ludzie, zwierzęta i pnie z bliska tracą kanty"),
@@ -92,7 +94,13 @@ static const Entry kEntries[] = {
   P("Gloss", gloss, "Gloss", "Połysk", "Metal and wet stone shine a little", "Metal i mokry kamień lekko błyszczą"),
   P("Materials", materials, "Materials", "Materiały", "Steel, leather, wood and wet stone shine in their own way", "Stal, skóra, drewno i mokry kamień błyszczą każde inaczej"),
   P("Skin", skin, "Skin and hair", "Skóra i włosy", "Light goes a little way into skin, and shines around the edges of people", "Światło wnika w skórę i obrysowuje postacie"),
+  T("Fights", "Walka"),
   P("Wounds", wounds, "Wounds", "Rany", "Blows leave wounds, fire burns and cold freezes", "Ciosy zostawiają rany, ogień przypala, a lód mrozi"),
+  P("Marks", marks, "Traces of fights", "Ślady walki", "Grass and plants get bloody, burnt or white with frost, and so do ground and walls. Red footprints", "Trawa i rośliny są zakrwawione, spalone albo oszronione, tak samo ziemia i ściany. Krwawe ślady stóp"),
+  P("GroundDamage", dents, "Torn ground and burning grass", "Rozorana ziemia i płonąca trawa", "Craters, furrows and footprints. Fire spreads through meadows", "Kratery, bruzdy i ślady stóp. Ogień rozchodzi się po łąkach"),
+  P("Impact", impact, "Force of blows and spells", "Siła ciosów i czarów", "Splinters, dust, embers, cut grass, flashes", "Drzazgi, kurz, żar, ścięta trawa, błyski"),
+  P("HitFeel", shake, "Feel of a hit", "Odczucie trafienia", "The blade stops in the body, and whoever is hit gives way", "Ostrze zatrzymuje się w ciele, a trafiony się ugina"),
+  F("Parry", parry, "Parries and sparks of steel", "Parowanie i iskry stali", "Blades lock in a parry, and steel throws sparks", "Ostrza zwierają się przy parowaniu, a stal sypie iskrami"),
   T("Air and fire", "Powietrze i ogień"),
   P("GlowingAir", glowAir, "Glowing air", "Świecące powietrze", "The air around fires and spells glows", "Powietrze wokół ognia i czarów świeci"),
   P("Sparks", sparks, "Sparks", "Iskry", "Sparks rise from fires and torches", "Iskry lecą z ognisk i pochodni"),
@@ -338,7 +346,7 @@ static void Set(int i, float value) {
 }
 static bool IsOn(int i) { const Entry& e = kEntries[i]; return e.Own() || (e.flag ? g_wanted.*e.flag : g_wanted.*e.value > 0); }
 // what a setting is at first. The exposure makes the picture too bright for many
-static float Usual(int i) { return kEntries[i].value == &Settings::daylight ? 0.0f : 1.0f; }
+static float Usual(int i) { return kEntries[i].value == &Settings::daylight || kEntries[i].flag == &Settings::parry ? 0.0f : 1.0f; }
 static void Switch(int i) { if (kEntries[i].sky) SetWeather((Weather() + 1) % 4); else if (kEntries[i].key && !kEntries[i].clock) Set(i, IsOn(i) ? 0 : kEntries[i].flag ? 1 : g_last[i] > 0 ? g_last[i] : 1); }
 
 // into the options of the game, which it writes when it ends, and into the file, for the case that it does not end by itself
@@ -571,13 +579,18 @@ static bool TestHand() {
   if (frame == 415) { Log("TEST panel: weather %d, should be 0", Weather()); g_x = kinds + each * 3.5f; }
   if (frame == 420) down = true;
   if (frame == 425) Log("TEST panel: weather %d, should be 3", Weather());
+  if (frame == 500) { Log("TEST panel: parry %d, should be 0", g_wanted.parry); place("Parry"); g_x = X + 20 * s; }
+  if (frame == 505) down = true;
+  if (frame == 560) { Log("TEST panel: parry %d, should be 1", g_wanted.parry); g_right = true; }
+  if (frame == 565) { Log("TEST panel: parry %d after a right click, should be 0", g_wanted.parry); }
+  if (frame == 570) down = true;
   if (frame == 800) { g_catcher->HandleEvent(KEY_ESCAPE); Log("TEST panel: %s, game %s", g_open ? "STILL OPEN" : "closed", ogame->IsOnPause() ? "STILL PAUSED" : "goes on"); }
   return down;
 }
 static void Picture() {
   static int frame = 0;
   frame++;
-  for (int at : { 55, 155, 215, 341, 395, 790 }) if (frame == at) { char path[64]; sprintf(path, "zVisuals-panel-%03d.bmp", at); Post_Save(path); }
+  for (int at : { 55, 155, 215, 341, 395, 550, 790 }) if (frame == at) { char path[64]; sprintf(path, "zVisuals-panel-%03d.bmp", at); Post_Save(path); }
 }
 
 static zCView* g_view = nullptr;
@@ -618,7 +631,7 @@ static void PrepareView() {
 // A load while the window is open: the pause would stay, and the new world would never begin
 void __fastcall LoadSavegame_h(void*, void*, int, int);
 static auto Hook_LoadSavegame = Union::CreateHook((void*)At(0x0063C2A0, 0x006C67D0), &LoadSavegame_h, Union::HookType::Hook_Detours);
-void __fastcall LoadSavegame_h(void* self, void* edx, int slot, int again) { Close(true); Hook_LoadSavegame(self, edx, slot, again); }
+void __fastcall LoadSavegame_h(void* self, void* edx, int slot, int again) { Close(true); Traces_LoadBegin(); Hook_LoadSavegame(self, edx, slot, again); Traces_LoadEnd(true); }
 
 bool Panel_Open() { return g_open; }
 // before the game draws its picture

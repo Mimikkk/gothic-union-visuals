@@ -28,6 +28,13 @@ namespace ENGINE {
   void Grass_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, float strength);
   void Grass_Drop();
 
+  // Rock.cpp: large vertex buffers. A new one can cost the driver a pause that one sees, so they are used again, and one picture sends only about 2 MB
+  void Buffers_Next();
+  bool Buffers_Room();
+  IDirect3DVertexBuffer9* Buffer_Take(IDirect3DDevice9* device, UINT bytes, const void* from);
+  void Buffer_Give(IDirect3DVertexBuffer9*& buffer);
+  void Buffers_Drop();
+
   // Post.cpp: the numbers for the shader of cliffs, and what the others need after it
   void Post_Cliff(const Place& place);
   void Post_CliffEnd(const View& eye);
@@ -60,6 +67,14 @@ namespace ENGINE {
   void Ground_Drop();
 
   // Pieces.cpp: limbs that are cut off
+  IDirect3DTexture9* Post_Flat();
+  IDirect3DTexture9* Post_Blank();
+  // Nothing is mixed from here on. DXVK builds a shader again for other numbers in these states, also when they are not used, and the game leaves them as they come
+  inline void Post_Opaque(IDirect3DDevice9* device) {
+    const DWORD states[][2] = { { D3DRS_ALPHABLENDENABLE, FALSE }, { D3DRS_SEPARATEALPHABLENDENABLE, FALSE }, { D3DRS_SRCBLEND, D3DBLEND_ONE }, { D3DRS_DESTBLEND, D3DBLEND_ZERO }, { D3DRS_BLENDOP, D3DBLENDOP_ADD }, { D3DRS_DEPTHBIAS, 0 }, { D3DRS_SLOPESCALEDEPTHBIAS, 0 } };
+    for (auto& s : states) device->SetRenderState((D3DRENDERSTATETYPE)s[0], s[1]);
+  }
+  void Pieces_Warm(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* piece, IDirect3DPixelShader9* crystal, const View& eye, const Place& place, IDirect3DTexture9* any);
   void Pieces_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, const std::vector<PieceNow>& pieces);
   void Crystals_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, const std::vector<PieceCorner>& corners);
   void Pieces_Drop();
@@ -81,9 +96,11 @@ bool Round_Torn();
   // Clutter.cpp: plants, mushrooms, sticks, what lives there and what it leaves behind
   bool Clutter_Near(IDirect3DDevice9* device, const Place& place);
   void Clutter_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, float much, float life);
+  void Clutter_Veil(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, float much, float life);
   void Clutter_Drop();
 
   // Sparks.cpp
   void Sparks_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, const Lamps& lamps, const float strength[3], int height);
+  void Glow_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, int width, int height);
   void Sparks_Drop();
 }

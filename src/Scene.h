@@ -1,5 +1,5 @@
 #pragma once
-#define ZV_VERSION "0.12.0"
+#define ZV_VERSION "0.13.0"
 #include "Engine.h"
 // The world as plain triangles, for things that the renderer of the game cannot do: shadows and grass. Scene.cpp reads the game,
 // Shadow.cpp draws, and neither knows the headers of the other
@@ -55,6 +55,12 @@ namespace ENGINE {
   // ground outdoors with its picture: a square and, for the borders, what lies around it (mine = false). kind: 0 grass and forest, 1 sand and earth, 2 paths
   struct GroundTriangle { float p[3][5], light[3]; const void* picture; int kind; bool mine; };
   bool Scene_CopyGround(int x, int z, std::vector<GroundTriangle>& out);
+  // A ray through the world: place, direction out of the surface, what is there. water: water stops it as well, things: also what stands in the world
+  enum { LAND_NONE, LAND_MEADOW, LAND_FOREST, LAND_SAND, LAND_EARTH, LAND_ROCK, LAND_SWAMP, LAND_SNOW, LAND_HOUSE, LAND_WOOD, LAND_WATER };
+  struct SceneHit { float at[3], n[3], light, color[3]; int land; bool grassy, inside; };
+  bool Scene_Trace(const float from[3], const float way[3], SceneHit& out, bool water = false, bool things = false);
+  // the trees of a square, once its clutter has been made
+  const std::vector<Trunk>& Scene_Trunks(int x, int z);
   // Wounds.cpp: blood on its way or on the ground, and limbs that are cut off
   struct BloodSpot { float at[3], n[3], v[3], size, age; bool lies; };
   const std::vector<BloodSpot>& Wounds_Blood();
@@ -74,7 +80,7 @@ namespace ENGINE {
   // the height of the low land around a place: where fog collects
   float Scene_Low(const float at[3]);
   // where people and animals have just put their feet: place, direction, how soft the ground is (0 = stone), size
-  struct Step { float at[3], n[3], way[2], soft, size, color[3]; bool wet; };
+  struct Step { float at[3], n[3], way[2], soft, size, color[3]; bool wet; const void* who; };
   void Scene_Steps(const float eye[3], std::vector<Step>& out);
   // the dead near the camera
   int Scene_Dead(const float eye[3], float (*out)[4], int most);
@@ -105,6 +111,9 @@ namespace ENGINE {
   // who treads on it: the nearest people and animals, place and radius. Returns how many
   // speed: 0 = stands, 1 = runs
   int Scene_Feet(const float eye[3], float out[8][4], float speed[8]);
+  // the same for grass, right after it: whoever lies dead is narrow, and the meadow around him stands
+  void Scene_Slim(float feet[][4]);
+  void Scene_Movers(const float eye[3], float out[24][4]);
   // things that lie on the ground near the camera: grass must not hide them
   int Scene_Items(const float eye[3], float out[16][4]);
   // the light outdoors at this hour, for places with no and with all of it

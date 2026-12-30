@@ -11,6 +11,7 @@
 #include <future>
 #include "Scene.h"
 #include "Shadow.h"
+#include "Shapes.h"
 
 namespace ENGINE {
 
@@ -111,6 +112,11 @@ static void Push(float x, float z, float wide, float much) {
     if (d < 4) g_high[j * kPond + i] += much * (d - 1) * expf(-d * 1.6f);
   }
   g_pondMoves = true;
+}
+void Waves_Splash(float x, float z, float y, float much) {
+  if (fabsf(y - g_pondY) > 30) return;
+  Push(x, z, 9 + 10 * std::min(much, 2.0f), 0.85f * std::min(much, 2.0f) + 0.05f);
+  if (much > 0.5f && g_splashes.size() < 40) { static float own = 0; own = own * 7.3f + 0.137f; own -= floorf(own); g_splashes.push_back({ { x, g_pondY, z }, own, 0, 0.45f + 0.4f * much }); }
 }
 static void Flow() {
   float most = 0;

@@ -16,6 +16,31 @@ namespace Device11 {
 template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr; } }
 static ID3D11Device* g_dev = nullptr;
 static ID3D11DeviceContext* g_ctx = nullptr;
+struct Clock11 : IDirect3DQuery9 {
+  ID3D11Query* q; D3DQUERYTYPE type; ULONG refs = 1;
+  // the one that measures the clock itself runs from one picture to the next
+  static Clock11*& Open() { static Clock11* o = nullptr; return o; }
+  Clock11(ID3D11Query* made, D3DQUERYTYPE t) : q(made), type(t) {}
+  HRESULT WINAPI QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
+  ULONG WINAPI AddRef() override { return ++refs; }
+  ULONG WINAPI Release() override { if (--refs) return refs; if (Open() == this) { g_ctx->End(q); Open() = nullptr; } q->Release(); delete this; return 0; }
+  HRESULT WINAPI GetDevice(IDirect3DDevice9** d) override { if (d) *d = nullptr; return D3DERR_NOTAVAILABLE; }
+  D3DQUERYTYPE WINAPI GetType() override { return type; }
+  DWORD WINAPI GetDataSize() override { return 8; }
+  HRESULT WINAPI Issue(DWORD) override {
+    if (type == D3DQUERYTYPE_TIMESTAMP) { g_ctx->End(q); return S_OK; }
+    if (Open()) g_ctx->End(Open()->q);
+    Open() = this; g_ctx->Begin(q);
+    return S_OK;
+  }
+  HRESULT WINAPI GetData(void* to, DWORD, DWORD) override {
+    if (type == D3DQUERYTYPE_TIMESTAMP) return g_ctx->GetData(q, to, 8, 0) == S_OK ? S_OK : S_FALSE;
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d{};
+    if (Open() == this || g_ctx->GetData(q, &d, sizeof(d), 0) != S_OK) return S_FALSE;
+    *(UINT64*)to = d.Disjoint ? 0 : d.Frequency;
+    return S_OK;
+  }
+};
 static ID3D11DeviceContext1* g_ctx1 = nullptr;
 static ID3DDeviceContextState* g_ours = nullptr, * g_theirs = nullptr;
 static bool g_busy = false;
@@ -287,7 +312,7 @@ static void ApplyStates() {
       t.BlendEnable = on;
       t.SrcBlend = Blend11(r[D3DRS_SRCBLEND]); t.DestBlend = Blend11(r[D3DRS_DESTBLEND]);
       t.BlendOp = on ? (D3D11_BLEND_OP)std::clamp<DWORD>(r[D3DRS_BLENDOP], 1, 5) : D3D11_BLEND_OP_ADD;
-      t.SrcBlendAlpha = D3D11_BLEND_ONE; t.DestBlendAlpha = D3D11_BLEND_ONE; t.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+      t.SrcBlendAlpha = D3D11_BLEND_ONE; t.DestBlendAlpha = D3D11_BLEND_ONE; t.BlendOpAlpha = on && r[D3DRS_BLENDOP] == D3DBLENDOP_MAX ? D3D11_BLEND_OP_MAX : D3D11_BLEND_OP_ADD;
       t.RenderTargetWriteMask = (UINT8)(r[D3DRS_COLORWRITEENABLE] & 15);
       // what only lies over a thing leaves its direction and its light alone
       if (several && on) t.RenderTargetWriteMask = i ? 0 : 7;
@@ -687,7 +712,17 @@ struct Device : Counted<IDirect3DDevice9> {
   HRESULT WINAPI DrawRectPatch(UINT, const float*, const D3DRECTPATCH_INFO*) NOT_HERE
   HRESULT WINAPI DrawTriPatch(UINT, const float*, const D3DTRIPATCH_INFO*) NOT_HERE
   HRESULT WINAPI DeletePatch(UINT) NOT_HERE
-  HRESULT WINAPI CreateQuery(D3DQUERYTYPE, IDirect3DQuery9** q) override { if (q) *q = nullptr; return D3DERR_NOTAVAILABLE; }
+  // only the clock of the card, for Profile.cpp
+  HRESULT WINAPI CreateQuery(D3DQUERYTYPE type, IDirect3DQuery9** q) override {
+    if (!q) return D3DERR_INVALIDCALL;
+    *q = nullptr;
+    if (type != D3DQUERYTYPE_TIMESTAMP && type != D3DQUERYTYPE_TIMESTAMPFREQ) return D3DERR_NOTAVAILABLE;
+    const D3D11_QUERY_DESC d{ type == D3DQUERYTYPE_TIMESTAMP ? D3D11_QUERY_TIMESTAMP : D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
+    ID3D11Query* made = nullptr;
+    if (FAILED(g_dev->CreateQuery(&d, &made))) return D3DERR_NOTAVAILABLE;
+    *q = new Clock11(made, type);
+    return S_OK;
+  }
 };
 
 // ================================================================ around our drawing
