@@ -41,8 +41,6 @@ struct Clock11 : IDirect3DQuery9 {
     return S_OK;
   }
 };
-static ID3D11DeviceContext1* g_ctx1 = nullptr;
-static ID3DDeviceContextState* g_ours = nullptr, * g_theirs = nullptr;
 static bool g_busy = false;
 bool Busy() { return g_busy; }
 
@@ -758,15 +756,8 @@ IDirect3DDevice9* Make(ID3D11Device* device, ID3D11DeviceContext* context) {
   if (g_self) return g_self;
   g_dev = device; g_ctx = context;
   g_dev->AddRef(); g_ctx->AddRef();
-  ID3D11Device1* device1 = nullptr;
-  HRESULT hr = g_ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&g_ctx1);
-  if (SUCCEEDED(hr)) hr = g_dev->QueryInterface(__uuidof(ID3D11Device1), (void**)&device1);
-  // settings of our own: those of GD3D11 are put back with one call
-  const D3D_FEATURE_LEVEL level = g_dev->GetFeatureLevel();
-  if (SUCCEEDED(hr)) hr = device1->CreateDeviceContextState((g_dev->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, &g_ours);
-  Drop(device1);
   D3D11_BUFFER_DESC b{ 256 * 16, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
-  if (SUCCEEDED(hr)) hr = g_dev->CreateBuffer(&b, nullptr, &g_vertexNumbers);
+  HRESULT hr = g_dev->CreateBuffer(&b, nullptr, &g_vertexNumbers);
   if (SUCCEEDED(hr)) hr = g_dev->CreateBuffer(&b, nullptr, &g_pixelNumbers);
   b.ByteWidth = kRing; b.BindFlags = D3D11_BIND_VERTEX_BUFFER;
   if (SUCCEEDED(hr)) hr = g_dev->CreateBuffer(&b, nullptr, &g_ring);
@@ -776,10 +767,49 @@ IDirect3DDevice9* Make(ID3D11Device* device, ID3D11DeviceContext* context) {
   for (auto& s : g_now.sampler) { s[D3DSAMP_ADDRESSU] = s[D3DSAMP_ADDRESSV] = D3DTADDRESS_WRAP; s[D3DSAMP_MINFILTER] = s[D3DSAMP_MAGFILTER] = s[D3DSAMP_MIPFILTER] = D3DTEXF_LINEAR; s[D3DSAMP_MAXANISOTROPY] = 1; }
   return g_self = new Device;
 }
+// What GD3D11 has set and we change (see Apply and Blit). SwapDeviceContextState would do it with one call, but with it the driver of NVIDIA stopped the card
+// within seconds (DXGI_ERROR_DEVICE_HUNG)
+struct Theirs {
+  ID3D11InputLayout* layout; D3D11_PRIMITIVE_TOPOLOGY shape; ID3D11Buffer* points[2], * corners; UINT stride[2], offset[2], cornersAt; DXGI_FORMAT cornersAre;
+  ID3D11VertexShader* vs; ID3D11HullShader* hs; ID3D11DomainShader* ds; ID3D11GeometryShader* gs; ID3D11PixelShader* ps;
+  ID3D11Buffer* vertexNumbers, * pixelNumbers;
+  ID3D11ShaderResourceView* pixelRead[16], * vertexRead[4]; ID3D11SamplerState* pixelSamplers[16], * vertexSamplers[4];
+  ID3D11RasterizerState* raster; UINT views; D3D11_VIEWPORT view[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
+  ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]; ID3D11DepthStencilView* depth;
+  ID3D11BlendState* blend; float factor[4]; UINT samples; ID3D11DepthStencilState* deep; UINT stencil;
+
+  void Keep() {
+    g_ctx->IAGetInputLayout(&layout); g_ctx->IAGetPrimitiveTopology(&shape); g_ctx->IAGetVertexBuffers(0, 2, points, stride, offset); g_ctx->IAGetIndexBuffer(&corners, &cornersAre, &cornersAt);
+    g_ctx->VSGetShader(&vs, nullptr, nullptr); g_ctx->HSGetShader(&hs, nullptr, nullptr); g_ctx->DSGetShader(&ds, nullptr, nullptr); g_ctx->GSGetShader(&gs, nullptr, nullptr); g_ctx->PSGetShader(&ps, nullptr, nullptr);
+    g_ctx->VSGetConstantBuffers(13, 1, &vertexNumbers); g_ctx->PSGetConstantBuffers(13, 1, &pixelNumbers);
+    g_ctx->PSGetShaderResources(0, 16, pixelRead); g_ctx->VSGetShaderResources(0, 4, vertexRead); g_ctx->PSGetSamplers(0, 16, pixelSamplers); g_ctx->VSGetSamplers(0, 4, vertexSamplers);
+    views = ARRAYSIZE(view); g_ctx->RSGetState(&raster); g_ctx->RSGetViewports(&views, view);
+    g_ctx->OMGetRenderTargets(ARRAYSIZE(targets), targets, &depth); g_ctx->OMGetBlendState(&blend, factor, &samples); g_ctx->OMGetDepthStencilState(&deep, &stencil);
+    // we have none of these
+    g_ctx->HSSetShader(nullptr, nullptr, 0); g_ctx->DSSetShader(nullptr, nullptr, 0); g_ctx->GSSetShader(nullptr, nullptr, 0);
+  }
+  void PutBack() {
+    // the targets first: what is still written cannot be read
+    g_ctx->OMSetRenderTargets(ARRAYSIZE(targets), targets, depth); g_ctx->OMSetBlendState(blend, factor, samples); g_ctx->OMSetDepthStencilState(deep, stencil);
+    g_ctx->RSSetState(raster); g_ctx->RSSetViewports(views, view);
+    g_ctx->PSSetShaderResources(0, 16, pixelRead); g_ctx->VSSetShaderResources(0, 4, vertexRead); g_ctx->PSSetSamplers(0, 16, pixelSamplers); g_ctx->VSSetSamplers(0, 4, vertexSamplers);
+    g_ctx->VSSetConstantBuffers(13, 1, &vertexNumbers); g_ctx->PSSetConstantBuffers(13, 1, &pixelNumbers);
+    g_ctx->VSSetShader(vs, nullptr, 0); g_ctx->HSSetShader(hs, nullptr, 0); g_ctx->DSSetShader(ds, nullptr, 0); g_ctx->GSSetShader(gs, nullptr, 0); g_ctx->PSSetShader(ps, nullptr, 0);
+    g_ctx->IASetInputLayout(layout); g_ctx->IASetPrimitiveTopology(shape); g_ctx->IASetVertexBuffers(0, 2, points, stride, offset); g_ctx->IASetIndexBuffer(corners, cornersAre, cornersAt);
+    auto drop = [](auto&... p) { (Drop(p), ...); };
+    drop(layout, points[0], points[1], corners, vs, hs, ds, gs, ps, vertexNumbers, pixelNumbers, raster, depth, blend, deep);
+    for (auto*& p : pixelRead) Drop(p);
+    for (auto*& p : vertexRead) Drop(p);
+    for (auto*& p : pixelSamplers) Drop(p);
+    for (auto*& p : vertexSamplers) Drop(p);
+    for (auto*& p : targets) Drop(p);
+  }
+};
+static Theirs g_theirs;
 void Enter(ID3D11RenderTargetView* const* targets, int count, ID3D11DepthStencilView* depth, const D3D11_VIEWPORT& view) {
   if (g_busy) return;
   g_busy = true;
-  g_ctx1->SwapDeviceContextState(g_ours, &g_theirs);
+  g_theirs.Keep();
   // what is compared must not be left from the last time
   if (g_foreign.size() > 16) Forget();
   for (int i = 0; i < 4; i++) Put(g_now.target[i], i < count ? Foreign(targets[i], false) : (Surf*)nullptr);
@@ -790,10 +820,7 @@ void Enter(ID3D11RenderTargetView* const* targets, int count, ID3D11DepthStencil
 }
 void Leave() {
   if (!g_busy) return;
-  // nothing of the game's may stay in our settings
-  g_ctx->ClearState();
-  g_ctx1->SwapDeviceContextState(g_theirs, nullptr);
-  Drop(g_theirs);
+  g_theirs.PutBack();
   for (auto*& t : g_now.target) Put<Surf>(t, nullptr);
   Put<Surf>(g_now.depth, nullptr);
   g_busy = false;
