@@ -9,6 +9,8 @@
 #include <unordered_map>
 #include "Shadow.h"
 #include "Scene.h"
+#include "Impact.h"
+#include "Marks.h"
 
 namespace ENGINE {
 
@@ -23,9 +25,10 @@ static unsigned g_world = 0;
 static const int kCards = 1600;
 static IDirect3DVertexBuffer9* g_cards = nullptr;
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
+static IDirect3DVertexDeclaration9* g_glowLayout = nullptr;
 
 static void DropSwarms() { for (auto& s : g_swarms) Drop(s.second.buffer); g_swarms.clear(); }
-void Sparks_Drop() { DropSwarms(); Drop(g_cards); Drop(g_layout); }
+void Sparks_Drop() { DropSwarms(); Drop(g_cards); Drop(g_layout); Drop(g_glowLayout); }
 
 static IDirect3DVertexBuffer9* Upload(IDirect3DDevice9* device, const std::vector<CardCorner>& all) {
   const UINT bytes = (UINT)(all.size() * sizeof(CardCorner));
@@ -115,7 +118,39 @@ void Sparks_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3D
       device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, s.second.count * 2);
     }
   }
-  device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+  Post_Opaque(device);
+}
+
+// what flies away from blows and spells (Impact.cpp): first the light on what is around it, then the sparks themselves
+struct GlowCorner { float x, y, at[4], along[4], color[4]; };
+void Glow_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, int width, int height) {
+  const D3DVERTEXELEMENT9 layout[] = { { 0, 0, D3DDECLTYPE_FLOAT2, 0, D3DDECLUSAGE_POSITION, 0 }, { 0, 8, D3DDECLTYPE_FLOAT4, 0, D3DDECLUSAGE_TEXCOORD, 0 }, { 0, 24, D3DDECLTYPE_FLOAT4, 0, D3DDECLUSAGE_TEXCOORD, 1 }, { 0, 40, D3DDECLTYPE_FLOAT4, 0, D3DDECLUSAGE_TEXCOORD, 2 }, D3DDECL_END() };
+  if (!g_glowLayout && FAILED(device->CreateVertexDeclaration(layout, &g_glowLayout))) return;
+  for (int pass = 0; pass < 2; pass++) {
+    static bool warm[2] = {};
+    static const std::vector<GlowBit> none(1, GlowBit{ { 0, 0, 0 }, 1 });
+    const std::vector<GlowBit>& real = Impact_Glow(pass == 0), & bits = real.empty() && !warm[pass] ? none : real; // see Dents_Draw
+    if (bits.empty()) continue;
+    warm[pass] = true;
+    static std::vector<GlowCorner> all;
+    all.clear();
+    for (const GlowBit& b : bits) for (auto& k : kSides) { GlowCorner c{ k[0], k[1], { b.at[0], b.at[1], b.at[2], b.wide }, { b.along[0], b.along[1], b.along[2], b.kind }, { b.color[0], b.color[1], b.color[2], b.color[3] } }; all.push_back(c); }
+    device->SetVertexDeclaration(g_glowLayout);
+    device->SetVertexShader(vs);
+    device->SetPixelShader(ps);
+    device->SetVertexShaderConstantF(3, &eye.nearest, 1);
+    device->SetVertexShaderConstantF(33, place.world[0], 8);
+    const float set[4] = { pass == 0 ? 1.0f : 0.0f, (float)fmod(Marks_Time(), 500.0), 2.0f / height, 1.0f / height };
+    device->SetVertexShaderConstantF(98, set, 1);
+    device->SetPixelShaderConstantF(98, set, 1);
+    device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+    device->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+    device->SetRenderState(D3DRS_SRCBLEND, pass == 0 ? D3DBLEND_DESTCOLOR : D3DBLEND_ONE);
+    device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ONE);
+    device->SetRenderState(D3DRS_COLORWRITEENABLE, 7);
+    device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, (UINT)all.size() / 3, all.data(), sizeof(GlowCorner));
+  }
+  Post_Opaque(device);
 }
 
 } // namespace ENGINE

@@ -36,6 +36,54 @@ static Pattern g_patterns[kLevels];
 static const float kLongest = 260;
 static const int kRockCells = 10;
 
+// ---------------------------------------------------------------- large buffers
+struct Shelved { IDirect3DVertexBuffer9* buffer; UINT size; unsigned since; };
+static std::vector<Shelved> g_shelf;
+static std::unordered_map<IDirect3DVertexBuffer9*, UINT> g_sizes;
+static unsigned g_bufferPicture = 0;
+static UINT g_sentNow = 0;
+void Buffers_Next() {
+  g_bufferPicture++;
+  g_sentNow = 0;
+  size_t all = 0;
+  for (const Shelved& s : g_shelf) all += s.size;
+  while (!g_shelf.empty() && (all > 16u << 20 || Memory_Tight())) { all -= g_shelf.front().size; g_shelf.front().buffer->Release(); g_shelf.erase(g_shelf.begin()); }
+}
+bool Buffers_Room() { return g_sentNow < 2000000; }
+void Buffers_Drop() { for (Shelved& s : g_shelf) s.buffer->Release(); g_shelf.clear(); g_sizes.clear(); }
+void Buffer_Give(IDirect3DVertexBuffer9*& buffer) {
+  if (!buffer) return;
+  const auto size = g_sizes.find(buffer);
+  if (size != g_sizes.end() && size->second >= 256u << 10) g_shelf.push_back({ buffer, size->second, g_bufferPicture }); else buffer->Release();
+  if (size != g_sizes.end()) g_sizes.erase(size);
+  buffer = nullptr;
+}
+IDirect3DVertexBuffer9* Buffer_Take(IDirect3DDevice9* device, UINT bytes, const void* from) {
+  LARGE_INTEGER begin, end, second;
+  QueryPerformanceCounter(&begin);
+  IDirect3DVertexBuffer9* buffer = nullptr;
+  UINT size = bytes;
+  g_sentNow += bytes;
+  // the card may still draw from what was given back in the last pictures
+  int best = -1;
+  if (bytes >= 128u << 10) for (int i = 0; i < (int)g_shelf.size(); i++) if (g_shelf[i].size >= bytes && g_shelf[i].size / 2 <= bytes && g_bufferPicture - g_shelf[i].since > 4 && (best < 0 || g_shelf[i].size < g_shelf[best].size)) best = i;
+  const bool again = best >= 0;
+  if (again) { buffer = g_shelf[best].buffer; size = g_shelf[best].size; g_shelf.erase(g_shelf.begin() + best); }
+  else {
+    if (bytes >= 256u << 10) size = (bytes + (256u << 10) - 1) / (256u << 10) * (256u << 10);
+    if (FAILED(device->CreateVertexBuffer(size, LargeUse(), 0, D3DPOOL_DEFAULT, &buffer, nullptr))) return nullptr;
+  }
+  void* to = nullptr;
+  if (FAILED(buffer->Lock(0, bytes, &to, 0))) { buffer->Release(); return nullptr; }
+  memcpy(to, from, bytes);
+  buffer->Unlock();
+  g_sizes[buffer] = size;
+  QueryPerformanceCounter(&end);
+  QueryPerformanceFrequency(&second);
+  if (const float ms = (end.QuadPart - begin.QuadPart) * 1000.0f / second.QuadPart; ms > 5 && Watch::On()) Log("SLOW buffer of %u KB: %.1f ms, %s", bytes / 1024, ms, again ? "used again" : "new");
+  return buffer;
+}
+
 void Rock_Drop() {
   for (auto& c : g_rock) { Drop(c.second.pieces); Drop(c.second.falls); Drop(c.second.mist); }
   g_rock.clear();
@@ -208,13 +256,14 @@ bool Rock_Near(IDirect3DDevice9* device, const Place& place) {
   const int cx = (int)floorf(place.world[0][3] / kCell), cz = (int)floorf(place.world[2][3] / kCell);
   for (auto it = g_rock.begin(); it != g_rock.end();) {
     const int x = (int)(it->first >> 16) - 32768, z = (int)(it->first & 0xFFFF) - 32768;
-    if (std::max(abs(x - cx), abs(z - cz)) > kRockCells + 1) { Drop(it->second.pieces); Drop(it->second.falls); Drop(it->second.mist); g_feet.erase(it->first); it = g_rock.erase(it); } else ++it;
+    if (std::max(abs(x - cx), abs(z - cz)) > kRockCells + 1) { Buffer_Give(it->second.pieces); Drop(it->second.falls); Drop(it->second.mist); g_feet.erase(it->first); it = g_rock.erase(it); } else ++it;
   }
   static HANDLE thread = CreateThread(nullptr, 0, RockThread, nullptr, 0, nullptr);
   if (!thread) return false;
   static bool slow = SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL);
   // what is ready
-  for (int n = 0; n < 4; n++) {
+  // What is large goes alone: several of them in one picture are a pause that one sees
+  for (int n = 0; n < 4 && Buffers_Room(); n++) {
     std::unique_ptr<RockJob> job;
     { std::lock_guard<std::mutex> hold(g_lock); if (g_done.empty()) break; job = std::move(g_done.front()); g_done.pop_front(); }
     const auto cell = g_rock.find(job->key);
@@ -234,14 +283,12 @@ bool Rock_Near(IDirect3DDevice9* device, const Place& place) {
     }
     if (job->pieces.empty()) continue;
     // only near squares have grass and stones, and a square that is new gets its feet from here
-    if (!job->feet.empty()) { g_feet[job->key] = std::move(job->feet); Grass_Again(job->key); Litter_Again(job->key); }
+    if (!job->feet.empty()) { g_feet[job->key] = std::move(job->feet); Watch again("rock feet"); Grass_Again(job->key); Litter_Again(job->key); }
     const UINT bytes = (UINT)(job->pieces.size() * sizeof(RockPiece));
-    void* to = nullptr;
+    Watch upload("rock upload");
     RockCell& c = cell->second;
-    Drop(c.pieces);
-    if (FAILED(device->CreateVertexBuffer(bytes, D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT, &c.pieces, nullptr)) || FAILED(c.pieces->Lock(0, bytes, &to, 0))) { Drop(c.pieces); continue; }
-    memcpy(to, job->pieces.data(), bytes);
-    c.pieces->Unlock();
+    Buffer_Give(c.pieces);
+    if (!(c.pieces = Buffer_Take(device, bytes, job->pieces.data()))) continue;
     c.batches = std::move(job->batches);
     memcpy(c.low, job->low, 12); memcpy(c.high, job->high, 12);
   }
@@ -256,7 +303,7 @@ bool Rock_Near(IDirect3DDevice9* device, const Place& place) {
     c.ready = true;
     auto job = std::make_unique<RockJob>();
     job->world = world; job->key = key; job->x = x; job->z = z;
-    if (!Scene_CopyRock(x, z, job->from)) continue;
+    { Watch copy("rock copy"); if (!Scene_CopyRock(x, z, job->from)) continue; }
     { std::lock_guard<std::mutex> hold(g_lock); g_todo.push_back(std::move(job)); }
     g_more.notify_one();
     return true;
@@ -411,7 +458,7 @@ void Falls_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DP
     device->SetStreamSource(0, from, 0, 36);
     device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, mist ? c.second.mistCount : c.second.fallCount);
   }
-  device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+  Post_Opaque(device);
 }
 
 } // namespace ENGINE

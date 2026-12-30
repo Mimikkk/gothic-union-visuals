@@ -59,6 +59,9 @@ void Profile_Mark(const char* name) {
 void Profile_Start(IDirect3DDevice9* device) {
   if (!Profile_On() || !device) return;
   if (g_dev) Profile_Mark("rest");
+  // a picture that stood still: which part of it
+  { const std::vector<Mark>& m = g_pictures[g_now].marks; LARGE_INTEGER f; QueryPerformanceFrequency(&f);
+    for (size_t i = 1; i < m.size(); i++) { const double ms = (double)(m[i].cpu - m[i - 1].cpu) / f.QuadPart * 1000; if (ms > 15) Log("PROFILE slow: %s %.1f ms", m[i].name, ms); } }
   g_dev = device;
   g_now = (g_now + 1) % kLate;
   Picture& p = g_pictures[g_now];

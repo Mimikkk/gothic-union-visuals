@@ -23,6 +23,9 @@
 #include "Profile.h"
 #include "Shaders11.h"
 #include "Visuals.h"
+#include "Marks.h"
+#include "Dents.h"
+#include "Impact.h"
 
 namespace ENGINE {
 
@@ -33,7 +36,7 @@ static bool g_searched = false, g_broken = false, g_is11 = false;
 bool Post_Is11() { return g_is11; }
 static bool Ready();
 
-static IDirect3DTexture9* g_wet = nullptr;
+static IDirect3DTexture9* g_wet = nullptr, * g_marksMap = nullptr;
 static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {}, * g_ground = nullptr, * g_bottom = nullptr, * g_clouds = nullptr, * g_half = nullptr, * g_noise = nullptr, * g_air = nullptr, * g_fire[2] = {}, * g_meter[2] = {};
 // which of the two was written last, and when
 static int g_meterNow = 0;
@@ -54,11 +57,11 @@ static IDirect3DSurface9* g_manySamples = nullptr;
 static bool IsOurDepth(IDirect3DSurface9* s) { return s && (g_is11 || s == (g_manySamples ? g_manySamples : g_depthSurface)); }
 static IDirect3DVertexShader9* g_vs = nullptr;
 // the others besides VS
-static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock", "VS_Plant", "VS_WorldLeaf", "VS_Wall", "VS_Fall", "VS_Mist", "VS_Clutter", "VS_Ground", "VS_Piece" };
-enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, VS_ROCK, VS_PLANT, VS_WORLDLEAF, VS_WALL, VS_FALL, VS_MIST, VS_CLUTTER, VS_GROUND, VS_PIECE, MORE_VS };
+static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock", "VS_Plant", "VS_WorldLeaf", "VS_Wall", "VS_Fall", "VS_Mist", "VS_Clutter", "VS_Ground", "VS_Piece", "VS_Mark", "VS_Glow", "VS_Dent" };
+enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, VS_ROCK, VS_PLANT, VS_WORLDLEAF, VS_WALL, VS_FALL, VS_MIST, VS_CLUTTER, VS_GROUND, VS_PIECE, VS_MARK, VS_GLOW, VS_DENT, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Fall", "PS_Wall", "PS_Around", "PS_Mist", "PS_Body", "PS_Clutter", "PS_Fog", "PS_Larger", "PS_Crisp", "PS_Piece", "PS_Crystal", "PS_Skin" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, FALL, WALL, AROUND, MIST, BODY, CLUTTER, FOG, LARGER, CRISP, PIECE, CRYSTAL, SKIN, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Fall", "PS_Wall", "PS_Around", "PS_Mist", "PS_Body", "PS_Clutter", "PS_Fog", "PS_Larger", "PS_Crisp", "PS_Piece", "PS_Crystal", "PS_Skin", "PS_Mark", "PS_Glow", "PS_Dent", "PS_Soil" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, FALL, WALL, AROUND, MIST, BODY, CLUTTER, FOG, LARGER, CRISP, PIECE, CRYSTAL, SKIN, MARK, GLOW, DENT, SOIL, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -66,6 +69,7 @@ static D3DSURFACE_DESC g_size{};
 // Other plugins draw small things in the middle of our picture and clear the depth for them: Hedin's Quick Loot does it for the items that were
 // just taken. Then everything seemed to be endlessly far away, and lay behind haze until the message was gone. So the depth of the world is
 // kept before that. watch: from our first look at it to the last one. elsewhere: what is drawn now has the depth buffer of the game itself
+static bool g_depthFresh = false, g_lateNow = false;
 static bool g_watchDepth = false, g_depthKept = false, g_elsewhere = false;
 typedef HRESULT(WINAPI* ClearFn)(IDirect3DDevice9*, DWORD, const D3DRECT*, DWORD, D3DCOLOR, float, DWORD);
 static ClearFn Hook_Clear = nullptr;
@@ -139,7 +143,7 @@ static int g_turn = 0;
 // The heights of a texture are made on the graphics card when it is seen for the first time. The renderer may put another picture into
 // the same texture later, so they are made again from time to time, one texture in each picture
 // source: the texture of the game itself, held as long as its heights are, or its address could belong to something else
-struct Heights { IDirect3DTexture9* source = nullptr, * texture = nullptr; UINT width = 0, height = 0; D3DFORMAT format = D3DFMT_UNKNOWN; unsigned seen = 0; bool useless = false; };
+struct Heights { unsigned madeAt = 0; int times = 0; IDirect3DTexture9* source = nullptr, * texture = nullptr; UINT width = 0, height = 0; D3DFORMAT format = D3DFMT_UNKNOWN; unsigned seen = 0; bool useless = false; };
 static std::unordered_map<IDirect3DTexture9*, Heights> g_heights;
 static std::vector<IDirect3DTexture9*> g_asked;
 static unsigned g_picture = 0;
@@ -173,7 +177,33 @@ IDirect3DTexture9* Post_TextureOf(const void* picture, IDirect3DTexture9** heigh
   *heights = h->second.texture;
   return it->second;
 }
+static IDirect3DTexture9* g_flat = nullptr;
+// heights of something that has none (see PS_Height)
+static IDirect3DTexture9* Even(IDirect3DTexture9*& one, DWORD color) {
+  if (one || !g_device) return one;
+  IDirect3DTexture9* memory = nullptr;
+  if (FAILED(g_device->CreateTexture(4, 4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &memory, nullptr))) return nullptr;
+  D3DLOCKED_RECT r{};
+  if (SUCCEEDED(memory->LockRect(0, &r, nullptr, 0))) { for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) ((DWORD*)((BYTE*)r.pBits + y * r.Pitch))[x] = color; memory->UnlockRect(0); }
+  if (SUCCEEDED(g_device->CreateTexture(4, 4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &one, nullptr)) && FAILED(g_device->UpdateTexture(memory, one))) Drop(one);
+  Drop(memory);
+  return one;
+}
+IDirect3DTexture9* Post_Flat() { return Even(g_flat, 0x80808080); }
+// For each set of slots that are empty DXVK builds all shaders again, and the game stands still for that long: with the first blow it was a second. So no slot is
+// ever empty. Black is what an empty one gives as well
+static IDirect3DTexture9* g_black = nullptr;
+IDirect3DTexture9* Post_Blank() { return g_is11 ? nullptr : Even(g_black, 0xFF000000); }
+static void FillSlots(DWORD last) {
+  IDirect3DTexture9* const black = Post_Blank();
+  if (!black) return;
+  auto fill = [&](DWORD s) { IDirect3DBaseTexture9* t = nullptr; g_device->GetTexture(s, &t); if (t) t->Release(); else g_device->SetTexture(s, black); };
+  for (DWORD s = 1; s <= last; s++) fill(s);
+  if (last == 15) for (DWORD s = D3DVERTEXTEXTURESAMPLER0; s <= D3DVERTEXTEXTURESAMPLER3; s++) fill(s);
+}
 static void DropHeights() {
+  Drop(g_flat);
+  Drop(g_black);
   g_pictures.clear();
   for (auto& h : g_heights) { Drop(h.second.texture); Drop(h.second.source); }
   g_heights.clear();
@@ -227,6 +257,19 @@ static const void* Less(const void* from, UINT count, UINT stride) {
 static UINT CornersOf(D3DPRIMITIVETYPE type, UINT count) { return type == D3DPT_TRIANGLELIST ? count * 3 : type == D3DPT_LINELIST ? count * 2 : type == D3DPT_POINTLIST ? count : type == D3DPT_LINESTRIP ? count + 1 : count + 2; }
 static HRESULT WINAPI DrawUp_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, UINT count, const void* points, UINT stride) {
   if (OnScreenNow(device)) points = Less(points, CornersOf(type, count), stride);
+  // Numbers over the heads (other plugins draw them) are see-through and still write how far away they are: the mist would leave out a box around them
+  if (device == g_device && count <= 2) {
+    DWORD blend = 0, write = 0, fvf = 0;
+    device->GetRenderState(D3DRS_ALPHABLENDENABLE, &blend);
+    device->GetRenderState(D3DRS_ZWRITEENABLE, &write);
+    device->GetFVF(&fvf);
+    if (blend && write && (fvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW) {
+      device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+      const HRESULT hr = Hook_DrawUp(device, type, count, points, stride);
+      device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+      return hr;
+    }
+  }
   return Hook_DrawUp(device, type, count, points, stride);
 }
 static HRESULT WINAPI DrawIndexedUp_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, UINT lowest, UINT vertices, UINT count, const void* corners, D3DFORMAT format, const void* points, UINT stride) {
@@ -434,8 +477,8 @@ static std::vector<IDirect3DTexture9*> g_bodySeen;
 void Post_NameBody(const void* name, int order) { if (!g_bodySeen.empty()) g_pictures[name] = g_bodySeen[std::min<size_t>(order, g_bodySeen.size() - 1)]; }
 bool Post_Knows(const void* name) { return g_pictures.count(name) != 0; }
 // Ice and stains of blood as the painters of the game have made them. Not every game has all of them. mean: how light it is
-static IDirect3DTexture9* g_iceMap = nullptr, * g_stainMap = nullptr;
-static float g_gameMaps[4] = {};
+static IDirect3DTexture9* g_iceMap = nullptr, * g_stainMap = nullptr, * g_furMap = nullptr, * g_featherMap = nullptr;
+static float g_gameMaps[4] = {}, g_furMeans[4] = {};
 static bool g_gameMapsTried = false;
 static IDirect3DTexture9* GameMap(const char* name, float* mean) {
   std::vector<unsigned char> all;
@@ -497,6 +540,8 @@ static void BindGameMaps() {
     float none = 0;
     for (const char* name : { "OW_ICEDRAGON_ICECAVEWALL_01", "GOL_ICE_BODY_V0" }) if (!g_iceMap) g_iceMap = GameMap(name, &g_gameMaps[0]);
     g_stainMap = GameMap("OTDEBLOOD", &none);
+    g_furMap = GameMap("WOL_BODY_V0", &g_furMeans[0]);
+    g_featherMap = GameMap("HAR_WINGS_V0", &g_furMeans[1]);
     g_gameMaps[1] = g_iceMap ? 1.0f : 0.0f; g_gameMaps[2] = g_stainMap ? 1.0f : 0.0f;
   }
   for (DWORD s : { 14, 15 }) {
@@ -507,13 +552,31 @@ static void BindGameMaps() {
   }
   g_device->SetPixelShaderConstantF(125, g_gameMaps, 1);
 }
+// fur of the wolf and feathers of the harpy: all three games have them, and small animals look as if the same hand had painted them
+bool Post_HasFur() { return g_furMap && g_featherMap; }
+static void BindFur() {
+  BindGameMaps();
+  if (!Post_HasFur()) return;
+  g_device->SetTexture(14, g_furMap); g_device->SetTexture(15, g_featherMap);
+}
 // The shader with the wounds is only for the hurt. After a world was loaded all bodies get it for a while: the picture is the same, and the driver
 // prepares it then and not at the first blow of a fight
 static int g_bodyHurt = 0, g_warm = 0;
 static unsigned g_warmWorld = 0;
+// the same for GD3D11, where the bodies ask before they are drawn
+bool Post_BodyWarm11() {
+  if (!g_is11) return false;
+  if (g_warmWorld != Scene_Known()) { g_warmWorld = Scene_Known(); g_warm = 300; }
+  if (g_warm > 0) { g_warm--; return true; }
+  return false;
+}
 static int BodyShader() {
   // The driver makes another version of a shader for each set of pictures that are there. So something is always there
   for (DWORD s : { 5, 9, 10 }) { IDirect3DBaseTexture9* t = nullptr; g_device->GetTexture(s, &t); if (t) t->Release(); else g_device->SetTexture(s, g_noise); }
+  FillSlots(8);
+  // one shader for all of them: the other one was built when the first wound was there, in the middle of the blow
+  static const bool two = GetEnvironmentVariableA("ZVISUALS_SKIN", nullptr, 0) > 0;
+  if (!two) return BODY;
   if (g_warmWorld != Scene_Known()) { g_warmWorld = Scene_Known(); g_warm = 300; }
   if (g_warm > 0) { g_warm--; return BODY; }
   return g_bodyHurt > 0 ? BODY : SKIN;
@@ -661,11 +724,20 @@ static bool Rounded(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, bool indexe
   device->GetStreamSource(0, &vb, &offset, &stride);
   device->GetIndices(&ib);
   // the inside of a torn body can be seen
-  const bool torn = Round_Torn() || (g_body && (g_warm & 1));
+  static const bool two_ = GetEnvironmentVariableA("ZVISUALS_SKIN", nullptr, 0) > 0;
+  const bool torn = Round_Torn() || (two_ && g_body && (g_warm & 1));
   DWORD cull = D3DCULL_CCW;
   if (torn) { device->GetRenderState(D3DRS_CULLMODE, &cull); Hook_SetState(device, D3DRS_CULLMODE, D3DCULL_NONE); }
   const HRESULT hr = device->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, many, triangles, corners, D3DFMT_INDEX32, points, 32);
   if (torn) Hook_SetState(device, D3DRS_CULLMODE, cull);
+  // now and then once more as if it were torn, where nobody can see it: DXVK builds the shader for that now, and not in the middle of the first blow
+  else if (g_body && !g_is11 && g_picture % 16 == 3) {
+    RECT was{}; const RECT none = { 0, 0, 0, 0 }; DWORD scissor = FALSE;
+    device->GetScissorRect(&was); device->GetRenderState(D3DRS_SCISSORTESTENABLE, &scissor); device->GetRenderState(D3DRS_CULLMODE, &cull);
+    device->SetScissorRect(&none); Hook_SetState(device, D3DRS_SCISSORTESTENABLE, TRUE); Hook_SetState(device, D3DRS_CULLMODE, D3DCULL_NONE);
+    device->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, many, triangles, corners, D3DFMT_INDEX32, points, 32);
+    Hook_SetState(device, D3DRS_CULLMODE, cull); Hook_SetState(device, D3DRS_SCISSORTESTENABLE, scissor); device->SetScissorRect(&was);
+  }
   device->SetStreamSource(0, vb, offset, stride);
   device->SetIndices(ib);
   Drop(vb);
@@ -704,9 +776,10 @@ void Post_World(const Place& place) {
 // what the world needs for things that shine and for moss: the noise, and what has been seen around the camera
 static void PrepareSurfaces(const Place& place) {
   if (!g_device || g_broken || !g_vs || !g_noise) return;
+  FillSlots(15);
   BindNoise();
   const bool known = g_around[0] && g_aroundCenter[3] > 0;
-  g_device->SetTexture(10, known ? g_around[g_aroundNow] : nullptr);
+  g_device->SetTexture(10, known ? g_around[g_aroundNow] : Post_Blank());
   g_device->SetSamplerState(10, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
   g_device->SetSamplerState(10, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
   for (auto f : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(10, f, D3DTEXF_LINEAR);
@@ -821,12 +894,13 @@ static void DropTextures() {
     if (now == g_depthSurface) Hook_SetDepth(g_device, g_gameDepth);
     Drop(now);
   }
+  g_depthFresh = false;
   g_watchDepth = g_depthKept = g_elsewhere = false;
   Drop(g_depthSurface);
   Drop(g_depth);
   Drop(g_gameDepth);
   Drop(g_manySamples);
-  for (auto t : { &g_wet, &g_around[0], &g_around[1], &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_iceMap, &g_stainMap, &g_noise, &g_air, &g_fire[0], &g_fire[1], &g_meter[0], &g_meter[1], &g_steady[0], &g_steady[1], &g_detail[0], &g_detail[1], &g_detail[2], &g_detail[3] }) Drop(*t);
+  for (auto t : { &g_wet, &g_marksMap, &g_around[0], &g_around[1], &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_iceMap, &g_stainMap, &g_furMap, &g_featherMap, &g_noise, &g_air, &g_fire[0], &g_fire[1], &g_meter[0], &g_meter[1], &g_steady[0], &g_steady[1], &g_detail[0], &g_detail[1], &g_detail[2], &g_detail[3] }) Drop(*t);
   g_gameMapsTried = false;
   g_size = {};
   DropHeights();
@@ -834,11 +908,14 @@ static void DropTextures() {
   Grass_Drop();
   Litter_Drop();
   Clutter_Drop();
+  Marks_Drop();
+  Dents_Drop();
   Waves_Drop();
   Ground_Drop();
   Pieces_Drop();
   Drop(g_fogMap);
   Rock_Drop();
+  Buffers_Drop();
   Sparks_Drop();
   g_sunMap = g_sunMapFar = nullptr;
   Profile_Drop();
@@ -1106,13 +1183,18 @@ static DWORD WINAPI CompileAll(void*) {
   if (!g_compile) { for (Code& c : g_code) if (FAILED(c.hr)) { c.errors = "d3dcompiler_47.dll is missing"; } return 0; }
   SYSTEM_INFO info{};
   GetSystemInfo(&info);
-  const int count = std::clamp((int)info.dwNumberOfProcessors - 2, 1, 8);
+  // not more: each one needs tens of MB while the world is being loaded, and what lies between them breaks the 2 or 4 GB into small pieces
+  const int count = std::clamp((int)info.dwNumberOfProcessors - 2, 1, 4);
   HANDLE threads[8] = {};
   for (int i = 0; i < count; i++) threads[i] = CreateThread(nullptr, 16 << 20, CompileSome, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
   for (int i = 0; i < count; i++) if (threads[i]) { WaitForSingleObject(threads[i], INFINITE); CloseHandle(threads[i]); }
   // what no thread could be made for
   CompileSome(nullptr);
   WriteCache();
+  // give back what the compiler had
+  g_compile = nullptr;
+  FreeLibrary(dll);
+  HeapCompact(GetProcessHeap(), 0);
   Log("shaders: %d of %d compiled by %d threads, %u ms", missing, kAll, count, (unsigned)(GetTickCount64() - start));
   return 0;
 }
@@ -1125,6 +1207,17 @@ static bool Compile() {
   for (int i = 0; i < kAll; i++) if (Needed(i)) {
     Code& c = g_code[i];
     HRESULT hr = c.hr;
+    // ZVISUALS_SALT=n: the same shaders with other numbers behind the comma, so that the card driver has never seen them. As on the first start of a player
+    static const int salt = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_SALT", v, sizeof(v)) > 0 ? atoi(v) : 0; }();
+    if (salt && !g_is11 && SUCCEEDED(hr) && c.bytes.size() > 8) {
+      DWORD* w = (DWORD*)c.bytes.data(); const size_t all = c.bytes.size() / 4; int changed = 0;
+      for (size_t k = 1; k < all && w[k] != 0xFFFF;) {
+        const DWORD op = w[k] & 0xFFFF, length = op == 0xFFFE ? w[k] >> 16 & 0x7FFF : w[k] >> 24 & 15;
+        if (op == 0x51) for (size_t j = k + 2; j < k + 6 && j < all; j++) { float f; memcpy(&f, &w[j], 4); if (f != floorf(f) && fabsf(f) > 1e-3f && fabsf(f) != 0.5f) { w[j] ^= (DWORD)(salt & 7); changed++; } }
+        k += 1 + length;
+      }
+      if (char dir[MAX_PATH] = {}; GetEnvironmentVariableA("ZVISUALS_SHADERS", dir, sizeof(dir)) > 0) { const std::string to = std::string(dir) + "/" + (i < SHADERS ? kPixelShaders[i] : kVertexShaders[i - SHADERS]) + ".bin"; if (FILE* f = fopen(to.c_str(), "wb")) { fwrite(c.bytes.data(), 1, c.bytes.size(), f); fclose(f); } }
+    }
     if (FAILED(hr)) Log("%s: %s", i < SHADERS ? kPixelShaders[i] : kVertexShaders[i - SHADERS], c.errors.c_str());
     else if (i < SHADERS) hr = g_device->CreatePixelShader((const DWORD*)c.bytes.data(), &g_ps[i]);
     else hr = g_device->CreateVertexShader((const DWORD*)c.bytes.data(), i == SHADERS ? &g_vs : &g_moreVs[i - SHADERS - 1]);
@@ -1151,6 +1244,7 @@ static bool MakeTextures(const D3DSURFACE_DESC& d) {
   if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_half, nullptr))) return Fail("half size", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_clouds, nullptr))) return Fail("clouds", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_fogMap, nullptr))) return Fail("fog", hr);
+  if (FAILED(hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &g_marksMap, nullptr))) return Fail("traces of fights", hr);
   for (auto& t : g_fire) if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("shadows of fires", hr);
   for (auto& t : g_steady) if (FAILED(hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("smoothing over time", hr);
   g_steadyFull = false;
@@ -1225,7 +1319,10 @@ static void Pass(IDirect3DPixelShader9* shader, IDirect3DTexture9* from, IDirect
 }
 
 // an old trick of ATI that DXVK knows as well: this value resolves the depth map in use into the texture in slot 0
+// for tests: ZVISUALS_LATE = 1 nothing but the copy, 2 the end is a plain copy, 4 no meter, 8 no sparks, 16 no small pictures, 32 copies the depth again
+static int LateTest() { static const int k = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_LATE", v, sizeof(v)) > 0 ? atoi(v) : 0; }(); return k; }
 static void ResolveDepth() {
+  g_depthFresh = true;
   g_device->SetTexture(0, g_depth);
   Hook_SetState(g_device, D3DRS_POINTSIZE, 0x7FA05000);
   g_device->SetTexture(0, nullptr);
@@ -1280,6 +1377,9 @@ static bool HaveDepth(IDirect3DSurface9* depth, const D3DSURFACE_DESC& picture) 
       if (FAILED(hr)) { Log("no depth map (%08lX)", hr); g_noDepth = true; return false; }
       g_depth->GetSurfaceLevel(0, &g_depthSurface);
     }
+    // GD3D11 clears its depth right after the end of our work. A copy just before that left 8 x 8 blocks behind (Radeon) that the next picture took for
+    // empty: it painted the sky there. The copy from the start of this picture, or from the water, is as good
+    if (g_is11 && g_lateNow && g_depthFresh && !(LateTest() & 32)) return true;
     if (g_manySamples || g_is11) ResolveDepth();
     return true;
   }
@@ -1320,6 +1420,7 @@ struct Session {
     const HRESULT copied = g_device->StretchRect(target, nullptr, copy, nullptr, D3DTEXF_NONE);
     if (FAILED(copied)) { Fail("StretchRect", copied); return; }
     ready = true;
+    FillSlots(15);
     began = SUCCEEDED(Hook_BeginScene(g_device));
     SeeDepth();
     g_device->SetDepthStencilSurface(nullptr);
@@ -1327,6 +1428,7 @@ struct Session {
       { D3DRS_CULLMODE, D3DCULL_NONE }, { D3DRS_FOGENABLE, FALSE }, { D3DRS_SCISSORTESTENABLE, FALSE }, { D3DRS_FILLMODE, D3DFILL_SOLID }, { D3DRS_SRGBWRITEENABLE, FALSE }, { D3DRS_CLIPPLANEENABLE, 0 },
       { D3DRS_COLORWRITEENABLE, 15 } };
     for (auto& s : states) g_device->SetRenderState((D3DRENDERSTATETYPE)s[0], s[1]);
+    Post_Opaque(g_device);
     for (int i = 0; i < 6; i++) {
       const D3DTEXTUREFILTERTYPE filter = i == 2 || i == 4 ? D3DTEXF_POINT : D3DTEXF_LINEAR;
       g_device->SetSamplerState(i, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP); g_device->SetSamplerState(i, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
@@ -1347,7 +1449,7 @@ struct Session {
   ~Session() {
     if (ready) {
       if (began) g_device->EndScene();
-      for (int i = 0; i < 6; i++) g_device->SetTexture(i, nullptr);
+      for (int i = 0; i < 6; i++) g_device->SetTexture(i, i ? Post_Blank() : nullptr);
       g_device->SetRenderTarget(0, target);
     }
     if (before) { g_device->SetDepthStencilSurface(depth); before->Apply(); g_device->SetViewport(&view); }
@@ -1380,6 +1482,13 @@ static void MakeHeights() {
     if (g_picture - it->second.seen > 1800) { Drop(it->second.texture); Drop(it->second.source); g_heights.erase(it); }
     else if (it->second.texture && it->second.seen + 1 >= g_picture) { it->first->AddRef(); g_asked.push_back(it->first); }
   }
+  // The game loads its textures while it runs, and a new one may still show what was in its memory before: the ground had the relief of a wall for a minute.
+  // So each of them is made again soon, three times
+  if (g_picture % 3 == 0 && g_asked.empty()) {
+    static const unsigned kAgain[3] = { 25, 120, 500 };
+    int count = 0;
+    for (auto& h : g_heights) if (h.second.texture && h.second.times < 4 && h.second.times > 0 && h.second.seen + 1 >= g_picture && g_picture - h.second.madeAt > kAgain[h.second.times - 1]) { h.first->AddRef(); g_asked.push_back(h.first); if (++count == 2) break; }
+  }
   // few in each picture, or a new place makes the game stutter
   for (int n = 0; n < 2 && !g_asked.empty(); n++) {
     IDirect3DTexture9* from = g_asked.back();
@@ -1393,6 +1502,7 @@ static void MakeHeights() {
     if (d.Width < 32 || d.Height < 32 || (!h.texture && FAILED(g_device->CreateTexture(w, t, 0, D3DUSAGE_RENDERTARGET | D3DUSAGE_AUTOGENMIPMAP, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &h.texture, nullptr)))) h.useless = true;
     else {
       h.width = d.Width; h.height = d.Height; h.format = d.Format;
+      h.madeAt = g_picture; h.times = std::min(h.times + 1, 4);
       for (auto s : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(0, s, D3DTADDRESS_WRAP);
       g_device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
       PassTo(HEIGHT, from, h.texture, std::max(0.0f, log2f(d.Width / 256.0f)), 0);
@@ -1449,6 +1559,7 @@ static Lamps g_waterLamps{};
 static float g_sunNumbers[7][4] = {};
 static float g_inside[4] = {};
 static const float none7[28] = {};
+static bool g_groundLifted = false;
 static void BindNoise() {
   g_device->SetTexture(9, g_noise); // see also PrepareSurfaces
   for (auto s : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(9, s, D3DTADDRESS_WRAP);
@@ -1460,14 +1571,16 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
   Watch watch("grass, litter, rock");
   // caves have clutter too, but nothing else of this
   const bool outdoors = place.rain[3] >= 0.02f;
-  if ((g_set.grass <= 0 && g_set.litter <= 0 && g_set.rocks <= 0 && g_set.clutter <= 0 && g_set.life <= 0 && g_set.ground <= 0) || Post_ShowShade() || !g_depthSurface) return;
+  if ((g_set.grass <= 0 && g_set.litter <= 0 && g_set.rocks <= 0 && g_set.clutter <= 0 && g_set.life <= 0 && g_set.ground <= 0 && g_set.impact <= 0 && g_set.wounds <= 0) || Post_ShowShade() || !g_depthSurface) return;
   IDirect3DSurface9* depth = nullptr;
   g_device->GetDepthStencilSurface(&depth);
   const bool ours = IsOurDepth(depth);
   Drop(depth);
   IDirect3DStateBlock9* before = nullptr;
+  Buffers_Next();
   const bool grass = ours && outdoors && g_set.grass > 0 && Grass_Near(g_device, place), litter = ours && outdoors && g_set.litter > 0 && Litter_Near(g_device, place);
-  const bool clutter = ours && g_noise && (g_set.clutter > 0 || g_set.life > 0) && (Clutter_Near(g_device, place) || outdoors);
+  const bool clutter = ours && g_noise && (g_set.clutter > 0 || g_set.life > 0 || g_set.impact > 0 || g_set.marks > 0 || g_set.wounds > 0);
+  if (clutter && (g_set.clutter > 0 || g_set.life > 0)) Clutter_Near(g_device, place);
   // the noise is made by the first picture
   const bool rock = ours && outdoors && g_fastRelief && g_noise && g_set.rocks > 0 && Rock_Near(g_device, place);
   const bool ground = ours && outdoors && g_fastRelief && g_noise && g_set.ground > 0 && g_set.relief > 0 && Ground_Near(g_device, place);
@@ -1481,6 +1594,7 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
   const DWORD states[][2] = { { D3DRS_ZENABLE, TRUE }, { D3DRS_ZWRITEENABLE, TRUE }, { D3DRS_ZFUNC, (DWORD)(g_reverse[0] > 0 ? D3DCMP_GREATEREQUAL : D3DCMP_LESSEQUAL) }, { D3DRS_ALPHABLENDENABLE, FALSE }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE },
     { D3DRS_CULLMODE, D3DCULL_NONE }, { D3DRS_FOGENABLE, FALSE }, { D3DRS_SCISSORTESTENABLE, FALSE }, { D3DRS_FILLMODE, D3DFILL_SOLID }, { D3DRS_SRGBWRITEENABLE, FALSE }, { D3DRS_CLIPPLANEENABLE, 0 }, { D3DRS_COLORWRITEENABLE, (DWORD)(g_is11 ? 15 : 7) } };
   for (auto& s : states) g_device->SetRenderState((D3DRENDERSTATETYPE)s[0], s[1]);
+  Post_Opaque(g_device);
   g_device->SetPixelShaderConstantF(3, &eye.nearest, 1);
   g_device->SetPixelShaderConstantF(5, &sun.x, 3);
   g_device->SetPixelShaderConstantF(33, place.world[0], 8);
@@ -1494,6 +1608,8 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
     Profile_Mark("rock");
     g_device->SetTexture(5, g_detail[0]);
   }
+  g_groundLifted = ground;
+  Dents_ForCorners(g_device);
   if (ground) {
     Post_Cliff(place);
     g_device->SetTexture(D3DVERTEXTEXTURESAMPLER0, g_noise);
@@ -1502,6 +1618,15 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
     Profile_Mark("ground");
     if (g_detail[0]) g_device->SetTexture(5, g_detail[0]);
   }
+  { static int warm = 0; static unsigned warmIn = 0; if (warmIn != Scene_Known()) { warmIn = Scene_Known(); warm = 0; } // for a while: the first pictures of a world are drawn onto something else than the later ones
+    if (warm < 400 && ours && g_fastRelief && g_noise && g_set.wounds > 0) { warm++; Post_Cliff(place); Pieces_Warm(g_device, g_moreVs[VS_PIECE], g_ps[PIECE], g_ps[CRYSTAL], eye, place, g_noise);
+      // and once the same way as the real ones, with the picture of a body
+      // (asking for one may take it off the list)
+      std::vector<const void*> names; for (auto& p : g_pictures) { names.push_back(p.first); if (names.size() > 7) break; }
+      for (const void* name : names) { IDirect3DTexture9* high = nullptr; if (!Post_TextureOf(name, &high) || !high) continue;
+        PieceCorner one[3] = {};
+        for (int i = 0; i < 3; i++) { one[i].at[0] = place.world[0][3] + place.world[0][2] * 300 + (i == 1 ? 0.3f : 0); one[i].at[1] = place.world[1][3] + place.world[1][2] * 300 - 400 + (i == 2 ? 0.3f : 0); one[i].at[2] = place.world[2][3] + place.world[2][2] * 300; one[i].n[1] = 1; one[i].set = 0x99000000; }
+        Post_Cliff(place); Pieces_Draw(g_device, g_moreVs[VS_PIECE], g_ps[PIECE], eye, place, { { name, one, 3 } }); break; } g_device->SetPixelShaderConstantF(3, &eye.nearest, 1); if (g_detail[0]) g_device->SetTexture(5, g_detail[0]); } }
   if (!pieces.empty()) {
     Post_Cliff(place);
     Pieces_Draw(g_device, g_moreVs[VS_PIECE], g_ps[PIECE], eye, place, pieces);
@@ -1522,8 +1647,14 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
     Litter_Fall(g_device, g_moreVs[VS_FALLING]);
   }
   g_device->SetTexture(D3DVERTEXTEXTURESAMPLER0, g_noise);
-  if (clutter) { Clutter_Draw(g_device, g_moreVs[VS_CLUTTER], g_ps[CLUTTER], eye, place, g_set.clutter, g_set.life); Profile_Mark("clutter"); }
+  if (clutter) { BindNoise(); BindFur(); Clutter_Draw(g_device, g_moreVs[VS_CLUTTER], g_ps[CLUTTER], eye, place, g_set.clutter, g_set.life); Profile_Mark("clutter"); }
   if (grass) Grass_Draw(g_device, g_moreVs[VS_GRASS], g_ps[GRASS], eye, place, std::min(g_set.grass, 1.6f) * place.rain[3]);
+  if (clutter) {
+    if (g_detail[0]) g_device->SetTexture(5, g_detail[0]);
+    BindNoise();
+    BindFur();
+    Clutter_Veil(g_device, g_moreVs[VS_CLUTTER], g_ps[CLUTTER], eye, place, g_set.clutter, g_set.life);
+  }
   if (rock && !g_is11 && Falls_Any()) { D3DVIEWPORT9 view{}; g_device->GetViewport(&view); Falls_Draw(g_device, g_moreVs[VS_FALL], g_ps[FALL], g_noise, eye, place, (int)view.Height, false); }
   if (began) g_device->EndScene();
   before->Apply();
@@ -1534,7 +1665,7 @@ void Post_Ready() { if (!g_searched && Post11_Here()) Ready(); }
 void Post_Solid(const View& eye, const Sun& sun, const Place& place) { if (Ready() && g_noise) DrawGrass(eye, sun, place); }
 void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place& place) {
   Watch watch("early");
-  if (!Ready() || (g_set.corners <= 0 && g_set.sky <= 0 && sun.air <= 0 && g_set.lamps <= 0 && g_set.bounce <= 0 && place.weather[0] <= 0 && place.weather[1] <= 0 && place.clouds[0] <= 0 && g_set.sunShadows <= 0)) return;
+  if (!Ready() || (g_set.corners <= 0 && g_set.sky <= 0 && sun.air <= 0 && g_set.lamps <= 0 && g_set.bounce <= 0 && place.weather[0] <= 0 && place.weather[1] <= 0 && place.clouds[0] <= 0 && g_set.sunShadows <= 0 && g_set.marks <= 0 && g_set.dents <= 0)) return;
   Profile_Mark("world");
   if (!g_is11) DrawGrass(eye, sun, place);
   Profile_Mark("grass");
@@ -1546,6 +1677,50 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   Profile_Mark("heights");
   if (!g_noise && SUCCEEDED(g_device->CreateTexture(256, 256, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_noise, nullptr))) PassTo(NOISEMAP, g_copy, g_noise);
   BindNoise();
+  // the shape of the ground, for the next picture, and its light in this one
+  // and a few times without any, so that the first blow does not have to wait for the shader. It leaves everything as it is then
+  static unsigned soilWorld = 0, soilAt = 0;
+  if (soilWorld != Scene_Known()) { soilWorld = Scene_Known(); soilAt = 0; }
+  soilAt++;
+  if (Dents_Draw(g_device, g_moreVs[VS_DENT], g_ps[DENT], place, g_is11) || (!g_is11 && g_set.dents > 0 && (soilAt == 2 || soilAt == 60 || soilAt == 200))) {
+    g_device->SetVertexDeclaration(g_layout);
+    g_device->SetVertexShader(g_vs);
+    Dents_ForPixels(g_device, g_groundLifted);
+    float feet[8][4] = {}, speed[8] = {};
+    const float at[3] = { place.world[0][3], place.world[1][3], place.world[2][3] };
+    Scene_Feet(at, feet, speed);
+    g_device->SetPixelShaderConstantF(110, feet[0], 8);
+    g_device->SetTexture(2, g_depth);
+    Pass(g_ps[SOIL], g_copy, s.target, 0, 0);
+    // what comes next begins with the ground as it is now
+    g_device->StretchRect(s.target, nullptr, s.copy, nullptr, D3DTEXF_NONE);
+    for (DWORD slot : { 6, 7, 8 }) g_device->SetTexture(slot, Post_Blank());
+  }
+  Profile_Mark("ground shape");
+  // what fights have left behind, as a picture of its own
+  {
+    bool any = false;
+    if (g_set.marks > 0 && g_marksMap) {
+      g_device->SetRenderTarget(0, Top(g_marksMap));
+      const D3DVIEWPORT9 all = { 0, 0, g_size.Width, g_size.Height, 0, 1 };
+      g_device->SetViewport(&all);
+      g_device->SetTexture(2, g_depth);
+      g_device->ColorFill(Top(g_marksMap), nullptr, 0);
+      any = g_set.marks > 0 && Marks_Draw(g_device, g_moreVs[VS_MARK], g_ps[MARK], eye, place, std::min(g_set.marks, 1.5f));
+      g_device->SetVertexDeclaration(g_layout);
+      g_device->SetVertexShader(g_vs);
+    }
+    // Never empty, also before the first blood: DXVK makes another program for a slot without a picture, and the first wound would wait 0.4 s for it
+    g_device->SetTexture(10, g_marksMap);
+    for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(10, a, D3DTADDRESS_CLAMP);
+    for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(10, a, D3DTEXF_LINEAR);
+    g_device->SetSamplerState(10, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+    // GD3D11 has its own sky, and the color that the game had for it is black there
+    const float above = 0.3f * place.above[0] + 0.59f * place.above[1] + 0.11f * place.above[2];
+    const float set[4] = { any ? 1.0f : 0.0f, 0, above > 0.02f ? above : 0.03f + 0.33f * (1 - std::clamp(sun.night, 0.0f, 1.0f)), 0 };
+    g_device->SetPixelShaderConstantF(97, set, 1);
+    Profile_Mark("marks");
+  }
   // shadows of the sun. A very low one is taken a little higher, or they would be endless
   float numbers[7][4] = {};
   const float way[3] = { g_sunWay[0], std::max(g_sunWay[1], 0.13f), g_sunWay[2] }, l = sqrtf(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]), high[3] = { way[0] / l, way[1] / l, way[2] / l };
@@ -1592,12 +1767,14 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
     g_device->SetPixelShaderConstantF(67, numbers2[0], 4);
     g_device->SetTexture(1, g_steady[g_steadyNow]);
     PassTo(HALF, g_copy, g_half);
-    g_device->SetTexture(1, nullptr);
+    g_device->SetTexture(1, Post_Blank());
   }
   if (fireCount) {
     PassTo(FIRE, g_half, g_fire[0]);
     PassTo(CORNERBLUR, g_fire[0], g_fire[1], 1, 0);
     PassTo(CORNERBLUR, g_fire[1], g_fire[0], 0, 1);
+  }
+  {
     g_device->SetTexture(11, g_fire[0]);
     for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(11, a, D3DTADDRESS_CLAMP);
     for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(11, a, D3DTEXF_LINEAR);
@@ -1625,7 +1802,7 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   // only the shade, for tests
   if (Post_ShowShade()) s.Finish(SHADE, g_corner[0]); else s.Finish(EARLY, g_copy);
   Profile_Mark("early");
-  for (int i : { 6, 7, 8, 11 }) g_device->SetTexture(i, nullptr);
+  for (int i : { 6, 7, 8, 11 }) g_device->SetTexture(i, Post_Blank());
   // for the dust in the sun
   memcpy(g_sunNumbers, numbers, sizeof(numbers));
   g_sunMap = numbers[6][0] > 0 ? maps.nearMap : nullptr;
@@ -1698,6 +1875,7 @@ static void ScaleBack() {
     const DWORD states[][2] = { { D3DRS_ZENABLE, FALSE }, { D3DRS_ZWRITEENABLE, FALSE }, { D3DRS_ALPHABLENDENABLE, FALSE }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE }, { D3DRS_CULLMODE, D3DCULL_NONE }, { D3DRS_FOGENABLE, FALSE },
       { D3DRS_SCISSORTESTENABLE, FALSE }, { D3DRS_FILLMODE, D3DFILL_SOLID }, { D3DRS_SRGBWRITEENABLE, FALSE }, { D3DRS_CLIPPLANEENABLE, 0 }, { D3DRS_COLORWRITEENABLE, 15 } };
     for (auto& s : states) g_device->SetRenderState((D3DRENDERSTATETYPE)s[0], s[1]);
+    Post_Opaque(g_device);
     for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(0, a, D3DTADDRESS_CLAMP);
     for (auto f : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(0, f, D3DTEXF_POINT);
     g_device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
@@ -1723,7 +1901,7 @@ static void ScaleBack() {
   Profile_Mark("larger");
 }
 void Post_Begin() {
-  if (g_is11) { g_steadyOn = g_moving = false; Post11_Begin(); return; }
+  if (g_is11) { g_steadyOn = g_moving = false; Post11_Begin(); Profile_Start(g_device); return; }
   ScaleOn();
   if (g_device) DepthAgain();
   Profile_Start(g_device);
@@ -1820,6 +1998,7 @@ void Post_Mist(const View& eye, const Place& place) {
   const DWORD states[][2] = { { D3DRS_ZENABLE, TRUE }, { D3DRS_ZWRITEENABLE, FALSE }, { D3DRS_ZFUNC, (DWORD)(g_reverse[0] > 0 ? D3DCMP_GREATEREQUAL : D3DCMP_LESSEQUAL) }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE },
     { D3DRS_CULLMODE, D3DCULL_NONE }, { D3DRS_FOGENABLE, FALSE }, { D3DRS_SCISSORTESTENABLE, FALSE }, { D3DRS_FILLMODE, D3DFILL_SOLID }, { D3DRS_SRGBWRITEENABLE, FALSE }, { D3DRS_CLIPPLANEENABLE, 0 }, { D3DRS_COLORWRITEENABLE, 7 } };
   for (auto& s : states) g_device->SetRenderState((D3DRENDERSTATETYPE)s[0], s[1]);
+  Post_Opaque(g_device);
   g_device->SetPixelShaderConstantF(3, &eye.nearest, 1);
   g_device->SetPixelShaderConstantF(33, place.world[0], 8);
   SetFrame();
@@ -1884,7 +2063,7 @@ void Post_WaterEnd(const View& eye, const Sun& sun, const Place& place) {
   if (g_wavesAt != g_picture) { g_wavesAt = g_picture; Waves_Update(g_device, place, g_shore[0], g_shore[1], place.weather[1] > 0 ? place.rain[2] : 0); }
   Waves_Bind(g_device, g_set.waves);
   s.Finish(WATER, g_copy);
-  for (int slot : { 8, 14, 15 }) g_device->SetTexture(slot, nullptr);
+  for (int slot : { 8, 14, 15 }) g_device->SetTexture(slot, Post_Blank());
   Profile_Mark("water");
 }
 
@@ -1897,8 +2076,11 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
   Sun seen = sun;
   if (!g_depthSurface || g_is11) seen.rays = 0;
   Profile_Mark("smoke etc.");
+  g_lateNow = true;
   Session s(eye, seen, place);
+  g_lateNow = false;
   if (!s.ready) return;
+  if (LateTest() & 1) return;
   if (!s.deep && (seen.rays > 0 || place.weather[2] > 0)) return;
   g_watchDepth = false;
   if (s.deep) g_device->SetTexture(2, g_depth);
@@ -1918,6 +2100,10 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
     numbers[3][2] = go ? 0.90f * std::min(g_set.steady, 1.07f) : 0;
     numbers[3][3] = 0;
     g_device->SetPixelShaderConstantF(67, numbers[0], 4);
+    float movers[24][4] = {};
+    const float eyeAt[3] = { place.world[0][3], place.world[1][3], place.world[2][3] };
+    Scene_Movers(eyeAt, movers);
+    g_device->SetPixelShaderConstantF(200, movers[0], 24);
     g_device->SetTexture(1, g_steady[g_steadyNow]);
     g_steadyNow ^= 1;
     PassTo(STEADY, g_copy, g_steady[g_steadyNow]);
@@ -1930,8 +2116,8 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
     if (g_set.edges > 0) { PassTo(EDGES, g_copy, g_smooth); picture = g_smooth; }
   }
   Profile_Mark("edges");
-  PassTo(SMALL, picture, g_small[0]);
-  for (float step : { 1.0f, 2.0f, 3.0f }) {
+  if (!(LateTest() & 16)) PassTo(SMALL, picture, g_small[0]);
+  if (!(LateTest() & 16)) for (float step : { 1.0f, 2.0f, 3.0f }) {
     PassTo(BLUR, g_small[0], g_small[1], step, 0);
     PassTo(BLUR, g_small[1], g_small[0], 0, step);
   }
@@ -1943,7 +2129,7 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
   }
   Profile_Mark("glow, rays");
   // how bright it is: a second until the eye has got used to it
-  if (g_set.daylight > 0 && s.deep) {
+  if (g_set.daylight > 0 && s.deep && !(LateTest() & 4)) {
     const ULONGLONG time = GetTickCount64();
     const float passed = std::min((time - g_meterTime) / 1000.0f, 5.0f);
     g_meterTime = time;
@@ -1981,12 +2167,12 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
       PassTo(CORNERBLUR, g_air, g_half, 1, 0);
       PassTo(CORNERBLUR, g_half, g_air, 0, 1);
     }
-    g_device->SetTexture(7, nullptr);
+    g_device->SetTexture(7, Post_Blank());
     g_device->SetTexture(10, g_air);
     for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(10, a, D3DTADDRESS_CLAMP);
     for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(10, a, D3DTEXF_LINEAR);
   }
-  else g_device->SetTexture(10, nullptr);
+  else g_device->SetTexture(10, Post_Blank());
   Profile_Mark("air");
   // fog in the valleys, smoke in rooms
   float fog[4] = {};
@@ -2015,8 +2201,8 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
     PassTo(FOG, picture, g_half);
     PassTo(CORNERBLUR, g_half, g_fogMap, 1, 0);
     PassTo(CORNERBLUR, g_fogMap, g_half, 0, 1);
-    g_device->SetTexture(6, nullptr);
-    g_device->SetTexture(7, nullptr);
+    g_device->SetTexture(6, Post_Blank());
+    g_device->SetTexture(7, Post_Blank());
     g_device->SetTexture(8, g_half);
     for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(8, a, D3DTADDRESS_CLAMP);
     for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(8, a, D3DTEXF_LINEAR);
@@ -2026,12 +2212,12 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
   Profile_Mark("fog");
   g_device->SetTexture(1, g_small[0]);
   g_device->SetPixelShaderConstantF(64, g_inside, 1);
-  s.Finish(FINAL, picture);
-  g_device->SetTexture(8, nullptr);
-  g_device->SetTexture(10, nullptr);
-  g_device->SetTexture(12, nullptr);
+  s.Finish(LateTest() & 2 ? HALF : FINAL, picture);
+  g_device->SetTexture(8, Post_Blank());
+  g_device->SetTexture(10, Post_Blank());
+  g_device->SetTexture(12, Post_Blank());
   Profile_Mark("final");
-  if (s.deep) {
+  if (s.deep && !(LateTest() & 8)) {
     const float night = std::min(1 - std::clamp((std::max({ place.above[0], place.above[1], place.above[2] }) - 0.14f) / 0.20f, 0.0f, 1.0f), sun.night);
     const float strength[3] = { g_set.sparks, g_set.dust, g_set.fireflies * night * place.rain[3] * (1 - place.clouds[1]) };
     g_device->SetPixelShaderConstantF(41, g_sunNumbers[0], 7);
@@ -2040,7 +2226,10 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
     D3DSURFACE_DESC d{};
     s.target->GetDesc(&d);
     Sparks_Draw(g_device, g_moreVs[VS_SPARK], g_ps[SPARK], eye, place, g_waterLamps, strength, d.Height);
-    g_device->SetTexture(6, nullptr);
+    Profile_Mark("dust");
+    BindNoise();
+    Glow_Draw(g_device, g_moreVs[VS_GLOW], g_ps[GLOW], eye, place, d.Width, d.Height);
+    g_device->SetTexture(6, Post_Blank());
   }
   Profile_Mark("sparks");
 }

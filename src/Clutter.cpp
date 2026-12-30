@@ -1,6 +1,6 @@
 // Small things that make a place look lived in: ferns, bushes, mushrooms, sticks and cones in forests, ivy on walls, reeds and lilies at the
 // water, shells on beaches, dripstone, crystals and threads in caves. All of it is built here from triangles, always the same at the same
-// place, by another thread. Butterflies, dragonflies and fish are in the same buffers and move in the shader. Birds, the flies around the
+// place, by another thread. Dragonflies and fish are in the same buffers and move in the shader. Birds high above, the flies around the
 // dead, footprints and the dust of steps are worked out for each picture.
 
 #include <Windows.h>
@@ -11,16 +11,14 @@
 #include <unordered_map>
 #include "Scene.h"
 #include "Shadow.h"
+#include "Shapes.h"
+#include "Marks.h"
+#include "Impact.h"
 
 namespace ENGINE {
 
 template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
-// what a triangle is, for VS_Clutter and PS_Clutter
-enum { SOLID, FROND, LEAF, IVY, BLADE, LILY, THREAD, CRYSTAL, CAP, BUTTERFLY, DRAGONFLY, BUZZ, FISH, PRINT, PUFF, BIRD };
-// turned: direction of the surface, alpha: how much the wind moves it. For animals: place on the body, alpha: a number of its own.
-// what: place on the leaf, kind, a number of its own. tone: color, alpha: how much light there is
-struct ClutterPoint { float x, y, z; DWORD turned, what, tone; };
 struct ClutterMade { std::vector<ClutterPoint> points; std::vector<DWORD> corners; };
 struct Patch { IDirect3DVertexBuffer9* points = nullptr; IDirect3DIndexBuffer9* corners = nullptr; UINT count = 0, triangles = 0; bool ready = false; std::future<ClutterMade> work; };
 static std::unordered_map<unsigned, Patch> g_patches;
@@ -28,13 +26,6 @@ static IDirect3DVertexDeclaration9* g_clutterLayout = nullptr;
 static unsigned g_clutterWorld = 0;
 static const float kClutterReach = 3000;
 
-static DWORD Pack4(float x, float y, float z, float w) { return D3DCOLOR_COLORVALUE(std::clamp(x, 0.0f, 1.0f), std::clamp(y, 0.0f, 1.0f), std::clamp(z, 0.0f, 1.0f), std::clamp(w, 0.0f, 1.0f)); }
-struct P3 { float x, y, z; };
-static P3 operator+(P3 a, P3 b) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
-static P3 operator-(P3 a, P3 b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
-static P3 operator*(P3 a, float f) { return { a.x * f, a.y * f, a.z * f }; }
-static P3 CrossP(P3 a, P3 b) { return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; }
-static P3 UnitP(P3 a) { const float l = sqrtf(a.x * a.x + a.y * a.y + a.z * a.z); return l > 1e-5f ? a * (1 / l) : P3{ 0, 1, 0 }; }
 
 struct Builder {
   ClutterMade out;
@@ -177,7 +168,7 @@ static ClutterMade Build(int cx, int cz, const ClutterSource& from) {
   auto level = [&](float x, float y, float z) { float best = -1e9f; for (auto* w : water) { const float h = HeightAt(*w, x, z); if (h > -1e8f && fabsf(h - y) < 260 && h > best) best = h; } return best; };
   float rest[12] = {};
   auto many = [&](int what, float wanted) { rest[what] += wanted; const int n = (int)rest[what]; rest[what] -= n; return n; };
-  int flyers = 0, darts = 0, fish = 0, webs = 0;
+  int darts = 0, fish = 0, webs = 0;
   for (const auto& g : from.all) {
     if (b.out.points.size() > kFull) break;
     const P3 u{ g.p[1][0] - g.p[0][0], g.p[1][1] - g.p[0][1], g.p[1][2] - g.p[0][2] }, v{ g.p[2][0] - g.p[0][0], g.p[2][1] - g.p[0][1], g.p[2][2] - g.p[0][2] }, c = CrossP(u, v);
@@ -193,20 +184,6 @@ static ClutterMade Build(int cx, int cz, const ClutterSource& from) {
         for (int i = many(2, area * (forest ? 0.85f : 0.05f)); i > 0; i--) { const Spot s = Within(b, g); b.light = s.light; b.Twig(s.at, n); }
         for (int i = many(3, area * (forest ? 0.60f : 0)); i > 0; i--) { const Spot s = Within(b, g); if (Wave(s.at.x, s.at.z + 700, 260) < 0.45f) continue; b.light = s.light; b.Cone(s.at, n); }
         for (int i = many(4, area * (forest ? 0.035f : 0.006f)); i > 0; i--) { const Spot s = Within(b, g); b.light = s.light; b.Mushrooms(s.at, 2 + (int)(b.R() * 5)); }
-        // butterflies over meadows
-        for (int i = many(5, area * (forest ? 0.004f : 0.013f)); i > 0 && flyers < 9; i--, flyers++) {
-          const Spot s = Within(b, g);
-          static const P3 kWings[5] = { { 0.90f, 0.86f, 0.70f }, { 0.92f, 0.55f, 0.12f }, { 0.42f, 0.55f, 0.90f }, { 0.95f, 0.85f, 0.25f }, { 0.60f, 0.20f, 0.10f } };
-          const P3 color = kWings[(int)(b.R() * 4.99f)], at = s.at + P3{ 0, 55, 0 };
-          const float own = b.R(), look = b.R();
-          b.light = 1;
-          for (float side : { -1.0f, 1.0f }) {
-            auto wing = [&](float x, float z, float pu, float pv) { b.out.points.push_back({ at.x, at.y, at.z, Pack4(x * side * 0.5f + 0.5f, 0.5f, z * 0.5f + 0.5f, own), Pack4(pu, pv, BUTTERFLY / 255.0f, look), Pack4(color.x, color.y, color.z, 1) }); };
-            const size_t a = b.out.points.size();
-            wing(0, -0.75f, 0, 0); wing(0, 0.75f, 0, 1); wing(1, 1, 1, 1); wing(0.85f, -0.9f, 1, 0);
-            b.Quad(a);
-          }
-        }
       }
     }
     // the ground below water may be of anything
@@ -412,13 +389,15 @@ static std::vector<ClutterPoint> g_now, g_veil;
 static void Moving(const Place& place, float life) {
   g_now.clear();
   g_veil.clear();
+  static bool warm = false;
+  if (!warm) { warm = true; for (int i = 0; i < 3; i++) g_veil.push_back({ place.world[0][3], place.world[1][3], place.world[2][3], Pack4(0.5f, 1, 0.5f, 0), Pack4(0, 0, PUFF / 255.0f, 0), 0 }); } // see Dents_Draw
   const float eye[3] = { place.world[0][3], place.world[1][3], place.world[2][3] };
   const float time = GetTickCount64() % 100000000 / 1000.0f;
   struct Trail { Step s; float born; };
   static std::vector<Trail> trails;
   static std::vector<Step> fresh;
   Scene_Steps(eye, fresh);
-  for (const Step& s : fresh) trails.push_back({ s, time });
+  for (const Step& s : fresh) { if (s.soft > 0 && g_set.clutter > 0) trails.push_back({ s, time }); Impact_Step(s); }
   if (trails.size() > 260) trails.erase(trails.begin(), trails.begin() + (trails.size() - 260));
   auto quad = [](std::vector<ClutterPoint>& to, P3 at, P3 x, P3 y, P3 n, float strong, int kind, float own, const float* c, float light) {
     static const float k[6][2] = { { 0, 0 }, { 0, 1 }, { 1, 1 }, { 0, 0 }, { 1, 1 }, { 1, 0 } };
@@ -430,7 +409,7 @@ static void Moving(const Place& place, float life) {
     if (age < 0 || age > 150) continue;
     const P3 n{ t.s.n[0], t.s.n[1], t.s.n[2] }, ahead = UnitP(P3{ t.s.way[0], 0, t.s.way[1] } - n * (t.s.way[0] * t.s.n[0] + t.s.way[1] * t.s.n[2])), side = CrossP(n, ahead), at{ t.s.at[0], t.s.at[1], t.s.at[2] };
     const float own = fabsf(at.x * 0.137f) - floorf(fabsf(at.x * 0.137f));
-    quad(g_veil, at + n * 0.9f, side * (t.s.size * 0.44f), ahead * t.s.size, n, t.s.soft * std::min((150 - age) / 40, 1.0f), PRINT, own, t.s.color, 1);
+    if (g_set.dents <= 0) quad(g_veil, at + n * 0.9f, side * (t.s.size * 0.44f), ahead * t.s.size, n, t.s.soft * std::min((150 - age) / 40, 1.0f), PRINT, own, t.s.color, 1);
     // dust only from dry ground
     if (age < 1.3f && wet < 0.2f && t.s.soft > 0.5f) {
       const float k = age / 1.3f, r = t.s.size * (0.8f + 2.6f * k);
@@ -451,6 +430,7 @@ static void Moving(const Place& place, float life) {
     const P3 at{ b.at[0], b.at[1], b.at[2] }, n{ b.n[0], b.n[1], b.n[2] };
     const float own = fabsf(b.v[0] * 0.0137f + b.v[2] * 0.0211f), dry = std::min(b.age / 45, 1.0f), red[3] = { 0.150f - 0.075f * dry, 0.006f + 0.010f * dry, 0.006f + 0.004f * dry };
     if (b.lies) {
+      if (g_set.marks > 0) continue;
       const P3 way = UnitP(P3{ b.v[0], 0, b.v[2] } + P3{ 0.01f, 0, 0 }), side = UnitP(CrossP(n, way)), ahead = CrossP(side, n);
       quad(g_veil, at + n * 1.0f, side * b.size, ahead * (b.size * (1.1f + own - floorf(own))), n, std::min((100 - b.age) / 25, 1.0f) * 1.25f, PUFF, own - floorf(own), red, 1);
     }
@@ -459,7 +439,9 @@ static void Moving(const Place& place, float life) {
       quad(g_veil, at, side * b.size, along * (b.size * 2.2f), { 0, 1, 0 }, 1.25f, PUFF, 0.5f, red, 1);
     }
   }
+  Impact_Shapes(place, g_now, g_veil);
   if (life <= 0) return;
+  Life_Shapes(place, g_now, g_veil);
   // flies around the dead
   float dead[4][4];
   const int count = Scene_Dead(eye, dead, 4);
@@ -492,17 +474,17 @@ static void Moving(const Place& place, float life) {
   }
 }
 
-void Clutter_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, float much, float life) {
+static bool ClutterBegin(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, float much, float life) {
   if (!g_clutterLayout) {
     const D3DVERTEXELEMENT9 layout[] = { { 0, 0, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_POSITION, 0 }, { 0, 12, D3DDECLTYPE_D3DCOLOR, 0, D3DDECLUSAGE_COLOR, 1 }, { 0, 16, D3DDECLTYPE_D3DCOLOR, 0, D3DDECLUSAGE_COLOR, 2 }, { 0, 20, D3DDECLTYPE_D3DCOLOR, 0, D3DDECLUSAGE_COLOR, 0 }, D3DDECL_END() };
-    if (FAILED(device->CreateVertexDeclaration(layout, &g_clutterLayout))) return;
+    if (FAILED(device->CreateVertexDeclaration(layout, &g_clutterLayout))) return false;
   }
   device->SetVertexDeclaration(g_clutterLayout);
   device->SetVertexShader(vs);
   device->SetPixelShader(ps);
   device->SetVertexShaderConstantF(3, &eye.nearest, 1);
   device->SetVertexShaderConstantF(33, place.world[0], 8);
-  const float dayLife = life > 0 && NightNow() < 0.4f && place.clouds[1] < 0.3f ? 1.0f : 0.0f, set[4] = { kClutterReach, dayLife, life, 0 };
+  const float dayLife = life > 0 && NightNow() < 0.4f && place.clouds[1] < 0.3f ? 1.0f : 0.0f, set[4] = { kClutterReach, dayLife, life, Post_HasFur() ? 1.0f : 0.0f };
   device->SetVertexShaderConstantF(48, set, 1);
   device->SetPixelShaderConstantF(48, set, 1);
   float light[2][4] = {};
@@ -512,7 +494,16 @@ void Clutter_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3
   float feet[8][4] = {}, speed[8] = {};
   const float at[3] = { place.world[0][3], place.world[1][3], place.world[2][3] };
   Scene_Feet(at, feet, speed);
+  Scene_Slim(feet);
   device->SetVertexShaderConstantF(100, feet[0], 8);
+  float cold[4][4] = {};
+  Impact_Cold(cold, 4);
+  device->SetVertexShaderConstantF(144, cold[0], 4);
+  return true;
+}
+void Clutter_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, float much, float life) {
+  g_veil.clear();
+  if (!ClutterBegin(device, vs, ps, eye, place, much, life)) return;
   if (much > 0) for (auto& p : g_patches) {
     if (!p.second.triangles) continue;
     device->SetStreamSource(0, p.second.points, 0, sizeof(ClutterPoint));
@@ -521,7 +512,10 @@ void Clutter_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3
   }
   Moving(place, life);
   if (!g_now.empty()) device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, (UINT)g_now.size() / 3, g_now.data(), sizeof(ClutterPoint));
-  if (!g_veil.empty() && much > 0) {
+}
+// what can be seen through: dust, smoke, drops. After the grass, which would be painted over it otherwise
+void Clutter_Veil(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, float much, float life) {
+  if (g_veil.empty() || !ClutterBegin(device, vs, ps, eye, place, much, life)) return;
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
     device->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
     device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
@@ -529,8 +523,7 @@ void Clutter_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3
     device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
     device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, (UINT)g_veil.size() / 3, g_veil.data(), sizeof(ClutterPoint));
     device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
-    device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
-  }
+    Post_Opaque(device);
 }
 
 } // namespace ENGINE
