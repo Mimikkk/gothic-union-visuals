@@ -514,14 +514,21 @@ static void TellErrors() {
   }
   queue->ClearStoredMessages();
 }
-static HRESULT WINAPI CreateDevice_h(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE m, UINT f, const D3D_FEATURE_LEVEL* l, UINT n, UINT v, ID3D11Device** d, D3D_FEATURE_LEVEL* got, ID3D11DeviceContext** c) {
-  // The driver of AMD works on several threads of its own. With our materials in between it gave up after some seconds (DXGI_ERROR_DRIVER_INTERNAL_ERROR, the card was
-  // "removed"). Without those threads it does not
-  // [VISUALS] DriverThreads=1 in Gothic.ini leaves them on. The settings of the game are not there yet, so the file is read directly
+// May the driver work on several threads of its own? That of AMD must not: with our materials in between it gave up after some seconds
+// (DXGI_ERROR_DRIVER_INTERNAL_ERROR, the card was "removed"). That of NVIDIA needs them: without, a picture took 18 instead of 12 ms on an RTX 4070.
+// [VISUALS] DriverThreads=0 or 1 in Gothic.ini decides it for any card. The settings of the game are not there yet, so the file is read directly
+static bool DriverThreads(IDXGIAdapter* adapter) {
+  if (GetEnvironmentVariableA("ZVISUALS_THREADS11", nullptr, 0)) return true;
   char ini[MAX_PATH] = {};
   GetModuleFileNameA(nullptr, ini, MAX_PATH);
   if (char* const end = strrchr(ini, '\\')) strcpy_s(end + 1, MAX_PATH - (end + 1 - ini), "Gothic.ini");
-  if (!GetEnvironmentVariableA("ZVISUALS_THREADS11", nullptr, 0) && !GetPrivateProfileIntA("VISUALS", "DriverThreads", 0, ini)) f |= D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
+  const int wanted = (int)GetPrivateProfileIntA("VISUALS", "DriverThreads", -1, ini);
+  if (wanted >= 0) return wanted != 0;
+  DXGI_ADAPTER_DESC d{};
+  return adapter && SUCCEEDED(adapter->GetDesc(&d)) && d.VendorId == 0x10DE;
+}
+static HRESULT WINAPI CreateDevice_h(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE m, UINT f, const D3D_FEATURE_LEVEL* l, UINT n, UINT v, ID3D11Device** d, D3D_FEATURE_LEVEL* got, ID3D11DeviceContext** c) {
+  if (!DriverThreads(a)) f |= D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
   // for tests: ZVISUALS_DEBUG11 writes down what Direct3D has to say
   g_debug = GetEnvironmentVariableA("ZVISUALS_DEBUG11", nullptr, 0) > 0;
   if (g_debug) f |= D3D11_CREATE_DEVICE_DEBUG;
