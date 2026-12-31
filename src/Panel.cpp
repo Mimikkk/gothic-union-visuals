@@ -13,6 +13,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "Scene.h"
 #include "Traces.h"
 #include "Visuals.h"
 
@@ -29,12 +30,17 @@ struct Entry {
   bool clock = false;
   // the weather: nor this one
   bool sky = false;
-  bool Own() const { return clock || sky; }
+  // all settings at once, and the button that writes them into a file
+  bool preset = false, file = false;
+  bool Own() const { return clock || sky || preset || file; }
 };
 #define T(en, pl) { nullptr, nullptr, nullptr, { L##en, L##pl }, { L"", L"" } }
 #define P(key, member, en, pl, hen, hpl) { key, &Settings::member, nullptr, { L##en, L##pl }, { L##hen, L##hpl } }
 #define F(key, member, en, pl, hen, hpl) { key, nullptr, &Settings::member, { L##en, L##pl }, { L##hen, L##hpl } }
 static const Entry kEntries[] = {
+  T("Presets", "Presety"),
+  { "Preset", nullptr, nullptr, { L"Preset", L"Preset" }, { L"", L"" }, false, false, true },
+  { "PresetFile", nullptr, nullptr, { L"For others", L"Dla innych" }, { L"Writes the settings of now into a file that anybody can use", L"Zapisuje obecne ustawienia do pliku, który można wysłać innym" }, false, false, false, true },
   T("General", "Ogólne"),
   F("Enabled", on, "zVisuals", "zVisuals", "Everything on or off. F8 does the same until the game ends", "Włącza i wyłącza wszystko. F8 robi to samo, ale tylko do końca gry"),
   F("Shader", shader, "Shader effects", "Efekty shadera", "Off: only the light of the night is left", "Wyłączone: zostaje tylko światło nocy"),
@@ -147,17 +153,20 @@ static bool MakeAtlas(float scale) {
   std::wstring all;
   for (wchar_t c = 32; c < 127; c++) all += c;
   all += L"ąćęłńóśźżĄĆĘŁŃÓŚŹŻ";
+  std::wstring names;
   int x = 12, y = 1;
   bool fits = true;
   for (int f = 0; f < 2; f++) {
     Font& font = g_fonts[f];
     font.letters.clear();
+    // a preset has the name of its file, and that may come from anywhere
+    if (!f) { for (wchar_t c = 0xC0; c <= 0xFF; c++) if (all.find(c) == std::wstring::npos) names += c; for (wchar_t c = 0x410; c <= 0x44F; c++) names += c; names += L"\x401\x451"; }
     const HFONT made = CreateFontW(-(int)lroundf((f ? 17 : 15) * scale), 0, 0, 0, f ? FW_SEMIBOLD : FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
     const HGDIOBJ oldFont = SelectObject(dc, made);
     TEXTMETRICW m{};
     GetTextMetricsW(dc, &m);
     font.high = (float)m.tmHeight;
-    for (wchar_t c : all) {
+    for (wchar_t c : f ? all : all + names) {
       SIZE s{};
       GetTextExtentPoint32W(dc, &c, 1, &s);
       if (x + s.cx + 6 > g_side) { x = 1; y += m.tmHeight + 2; }
@@ -347,7 +356,119 @@ static void Set(int i, float value) {
 static bool IsOn(int i) { const Entry& e = kEntries[i]; return e.Own() || (e.flag ? g_wanted.*e.flag : g_wanted.*e.value > 0); }
 // what a setting is at first. The exposure makes the picture too bright for many
 static float Usual(int i) { return kEntries[i].value == &Settings::daylight || kEntries[i].flag == &Settings::parry ? 0.0f : 1.0f; }
-static void Switch(int i) { if (kEntries[i].sky) SetWeather((Weather() + 1) % 4); else if (kEntries[i].key && !kEntries[i].clock) Set(i, IsOn(i) ? 0 : kEntries[i].flag ? 1 : g_last[i] > 0 ? g_last[i] : 1); }
+
+// ---- presets. Some are built in, any number can lie as files in System\zVisuals-presets. They look like [VISUALS] in Gothic.ini, so that part of it works as well.
+// What a file does not name gets its usual value: the same file gives everybody the same picture
+struct Preset { std::wstring name[2], hint[2]; Settings all; };
+static std::vector<Preset> g_presets;
+// the settings of the player that are no preset: nobody loses them by looking at the others
+static Settings g_own;
+static bool g_hasOwn = false;
+static std::wstring g_told;
+// for the log
+static std::string Plain(const std::wstring& text) { char s[600] = {}; WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, s, sizeof(s) - 1, nullptr, nullptr); return s; }
+static std::wstring PresetFolder() {
+  wchar_t exe[MAX_PATH] = {};
+  GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  const std::wstring path = exe;
+  return path.substr(0, path.find_last_of(L"/\\") + 1) + L"zVisuals-presets\\";
+}
+static int NumberOf(const Settings& s, const Entry& e) { return e.flag ? (s.*e.flag ? 1 : 0) : (int)lroundf(s.*e.value * 100); }
+static void Put(Settings& s, const Entry& e, int number) { if (e.flag) s.*e.flag = number > 0; else s.*e.value = std::clamp(number, 0, 200) / 100.0f; }
+static bool Same(const Settings& a, const Settings& b) { for (const Entry& e : kEntries) if (e.key && !e.Own() && NumberOf(a, e) != NumberOf(b, e)) return false; return true; }
+// two files may have the same settings: the one that was chosen counts
+static int g_presetAt = -1;
+static int PresetNow() { if (g_presetAt >= 0 && g_presetAt < (int)g_presets.size() && Same(g_presets[g_presetAt].all, g_wanted)) return g_presetAt; for (size_t i = 0; i < g_presets.size(); i++) if (Same(g_presets[i].all, g_wanted)) return (int)i; return -1; }
+static Settings Usual() { Settings s = g_wanted; for (int i = 0; i < kCount; i++) if (kEntries[i].key && !kEntries[i].Own()) Put(s, kEntries[i], (int)lroundf(Usual(i) * 100)); return s; }
+// how many settings the text has
+static int ReadPreset(const std::string& text, Settings& to) {
+  int found = 0;
+  bool ours = true;
+  for (size_t at = 0; at < text.size();) {
+    const size_t end = std::min(text.find_first_of("\r\n", at), text.size());
+    std::string line = text.substr(at, end - at);
+    at = end + 1;
+    line.erase(0, std::min(line.find_first_not_of(" \t\xEF\xBB\xBF"), line.size()));
+    if (line.empty() || line[0] == ';') continue;
+    if (line[0] == '[') { ours = _strnicmp(line.c_str(), "[VISUALS]", 9) == 0; continue; }
+    const size_t is = line.find('=');
+    if (!ours || is == std::string::npos) continue;
+    std::string key = line.substr(0, is);
+    key.erase(key.find_last_not_of(" \t") + 1);
+    for (const Entry& e : kEntries) if (e.key && !e.Own() && !_stricmp(e.key, key.c_str())) { Put(to, e, atoi(line.c_str() + is + 1)); found++; }
+  }
+  return found;
+}
+static void ReadPresets() {
+  g_presets.clear();
+  g_presetAt = -1;
+  Settings all = g_wanted, grass = g_wanted;
+  for (const Entry& e : kEntries) {
+    if (!e.key || e.Own()) continue;
+    Put(all, e, 100);
+    // the last two take nothing away: all pixels, and the sky of the game
+    bool stays = e.flag == &Settings::on || e.flag == &Settings::shader || e.flag == &Settings::valley;
+    for (float Settings::* v : { &Settings::grass, &Settings::grassFar, &Settings::scale }) stays |= e.value == v;
+    Put(grass, e, stays ? 100 : 0);
+  }
+  g_presets.push_back({ { L"Everything", L"Wszystko" }, { L"All effects, also exposure and parries, which are off at first", L"Wszystkie efekty, także ekspozycja i parowanie" }, all });
+  g_presets.push_back({ { L"Only grass", L"Tylko trawa" }, { L"The game as it was, with grass", L"Gra jak dawniej, tylko z trawą" }, grass });
+  g_presets.push_back({ { L"Default", L"Domyślny" }, { L"As after the installation: without exposure and parries", L"Jak po instalacji: bez ekspozycji i parowania" }, Usual() });
+  const std::wstring folder = PresetFolder();
+  std::vector<std::wstring> files;
+  WIN32_FIND_DATAW f{};
+  const HANDLE h = FindFirstFileW((folder + L"*.ini").c_str(), &f);
+  if (h == INVALID_HANDLE_VALUE) return;
+  do if (!(f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !f.nFileSizeHigh && f.nFileSizeLow <= 0x40000) files.push_back(f.cFileName); while (files.size() < 200 && FindNextFileW(h, &f));
+  FindClose(h);
+  std::sort(files.begin(), files.end(), [](const std::wstring& a, const std::wstring& b) { return CompareStringW(LOCALE_USER_DEFAULT, NORM_IGNORECASE | SORT_DIGITSASNUMBERS, a.c_str(), -1, b.c_str(), -1) == CSTR_LESS_THAN; });
+  for (const std::wstring& name : files) {
+    FILE* const in = _wfopen((folder + name).c_str(), L"rb");
+    if (!in) continue;
+    std::string text(0x40000, 0);
+    text.resize(fread(&text[0], 1, text.size(), in));
+    fclose(in);
+    Settings s = Usual();
+    const int found = ReadPreset(text, s);
+    Log("panel: preset %s has %d settings", Plain(name).c_str(), found);
+    if (!found) continue;
+    const std::wstring plain = name.substr(0, name.size() - 4), hint = L"System\\zVisuals-presets\\" + name;
+    if (plain == L"Previous") g_presets.push_back({ { L"Previous settings", L"Poprzednie ustawienia" }, { L"Your own, before you chose a preset", L"Twoje własne, sprzed wybrania presetu" }, s });
+    else g_presets.push_back({ { plain, plain }, { hint, hint }, s });
+  }
+}
+static bool WritePreset(const std::wstring& name, const Settings& s) {
+  const std::wstring folder = PresetFolder();
+  CreateDirectoryW(folder.c_str(), nullptr);
+  FILE* const out = _wfopen((folder + name + L".ini").c_str(), L"wb");
+  if (!out) { Log("!!! panel: preset %s cannot be written", Plain(name).c_str()); return false; }
+  fputs("; A preset of zVisuals " ZV_VERSION ". Put this file into System\\zVisuals-presets of Gothic and choose it with F7.\r\n; Its name in the game is that of the file. 0 = off, 100 = normal, up to 200\r\n[VISUALS]\r\n", out);
+  for (const Entry& e : kEntries) if (e.key && !e.Own()) fprintf(out, "%s=%d\r\n", e.key, NumberOf(s, e) * (e.flag == &Settings::valley ? 100 : 1));
+  fclose(out);
+  Log("panel: preset %s written", Plain(name).c_str());
+  return true;
+}
+static void NextPreset(int way) {
+  const int count = (int)g_presets.size();
+  int at = PresetNow();
+  if (at < 0) { g_own = g_wanted; g_hasOwn = true; at = count; }
+  const int all = count + (g_hasOwn ? 1 : 0);
+  at = (at + way + all) % all;
+  g_presetAt = at < count ? at : -1;
+  g_wanted = at < count ? g_presets[at].all : g_own;
+}
+static void SharePreset() {
+  if (const int at = PresetNow(); at >= 0) { g_told = Say(L"There is a preset with these settings: ", L"Takie ustawienia ma już preset: ") + g_presets[at].name[Language()]; return; }
+  const std::wstring folder = PresetFolder();
+  std::wstring name;
+  for (int i = 1; i < 1000; i++) { name = L"Preset " + std::to_wstring(i); if (GetFileAttributesW((folder + name + L".ini").c_str()) == INVALID_FILE_ATTRIBUTES) break; }
+  if (!WritePreset(name, g_wanted)) { g_told = Say(L"The file cannot be written", L"Nie da się zapisać pliku"); return; }
+  g_told = Say(L"Written: System\\zVisuals-presets\\", L"Zapisano: System\\zVisuals-presets\\") + name + L".ini";
+  ReadPresets();
+  // the own settings are that file now
+  g_hasOwn = false;
+}
+static void Switch(int i) { if (kEntries[i].preset) NextPreset(1); else if (kEntries[i].file) SharePreset(); else if (kEntries[i].sky) SetWeather((Weather() + 1) % 4); else if (kEntries[i].key && !kEntries[i].clock) Set(i, IsOn(i) ? 0 : kEntries[i].flag ? 1 : g_last[i] > 0 ? g_last[i] : 1); }
 
 // into the options of the game, which it writes when it ends, and into the file, for the case that it does not end by itself
 static void Save() {
@@ -367,6 +488,8 @@ static void Save() {
     Log("panel: %s = %d", e.key, written);
     changed++;
   }
+  // whoever tries a preset can go back to what was there before, also on another day
+  if (changed && PresetNow() >= 0 && std::none_of(g_presets.begin(), g_presets.end(), [](const Preset& p) { return Same(p.all, g_before); })) WritePreset(L"Previous", g_before);
   if (changed) g_before = g_wanted;
 }
 
@@ -395,10 +518,10 @@ int Catcher::HandleEvent(int key) {
     case KEY_F7: if (GetTickCount64() - g_openedAt > 250) Close(true); break;
     case KEY_UPARROW: Choose(-1); break;
     case KEY_DOWNARROW: Choose(1); break;
-    case KEY_LEFTARROW: if (e.clock) SetMinutes((Minutes() - 1) / 15 * 15); else if (e.sky) SetWeather(std::max(Weather() - 1, 0)); else Set(g_chosen, e.value ? roundf(g_wanted.*e.value * 20 - 1) / 20 : 0); break;
-    case KEY_RIGHTARROW: if (e.clock) SetMinutes((Minutes() + 15) / 15 * 15); else if (e.sky) SetWeather(std::min(Weather() + 1, 3)); else Set(g_chosen, e.value ? roundf(g_wanted.*e.value * 20 + 1) / 20 : 1); break;
+    case KEY_LEFTARROW: if (e.preset) NextPreset(-1); else if (e.clock) SetMinutes((Minutes() - 1) / 15 * 15); else if (e.sky) SetWeather(std::max(Weather() - 1, 0)); else Set(g_chosen, e.value ? roundf(g_wanted.*e.value * 20 - 1) / 20 : 0); break;
+    case KEY_RIGHTARROW: if (e.preset) NextPreset(1); else if (e.clock) SetMinutes((Minutes() + 15) / 15 * 15); else if (e.sky) SetWeather(std::min(Weather() + 1, 3)); else Set(g_chosen, e.value ? roundf(g_wanted.*e.value * 20 + 1) / 20 : 1); break;
     case KEY_RETURN: case KEY_SPACE: Switch(g_chosen); break;
-    case KEY_BACKSPACE: if (e.clock) SetMinutes(g_minutesBefore); else if (e.sky) SetWeather(0); else Set(g_chosen, Usual(g_chosen)); break;
+    case KEY_BACKSPACE: if (e.preset) g_wanted = g_before; else if (e.clock) SetMinutes(g_minutesBefore); else if (e.sky) SetWeather(0); else Set(g_chosen, Usual(g_chosen)); break;
     case MOUSE_WHEELUP: g_scroll -= 3; g_byKeys = false; break;
     case MOUSE_WHEELDOWN: g_scroll += 3; g_byKeys = false; break;
     case MOUSE_BUTTONRIGHT: g_right = true; break;
@@ -421,6 +544,9 @@ static void Open() {
   ogame->SetShowPlayerStatus(FALSE);
   if (g_x <= 0) { g_x = zrenderer->vid_ydim * 0.3f; g_y = zrenderer->vid_ydim * 0.3f; }
   g_before = g_wanted;
+  g_hasOwn = false;
+  g_told.clear();
+  ReadPresets();
   for (int i = 0; i < kCount; i++) if (kEntries[i].value && g_wanted.*kEntries[i].value > 0) g_last[i] = g_wanted.*kEntries[i].value;
   g_minutesBefore = g_minutesOpened = Minutes();
   g_weatherBefore = Weather();
@@ -497,6 +623,21 @@ static void Draw() {
       Write(barX - 14 * s - Wide(text, 0), textY, text, 0, 0xFFF0E6D2);
       continue;
     }
+    if (e.preset || e.file) {
+      Write(X + pad + 24 * s, textY, e.name[Language()], 0, 0xFFF0E6D2);
+      const float from = X + W * 0.30f, to = barX - 18 * s, arrow = 28 * s;
+      if (e.file) { if (Button(from, y + 2 * s, to - from, row - 4 * s, Say(L"Write into a file", L"Zapisz do pliku"))) SharePreset(); continue; }
+      if (over && g_right) g_wanted = g_before;
+      if (Button(from, y + 2 * s, arrow, row - 4 * s, L"<")) NextPreset(-1);
+      if (Button(to - arrow, y + 2 * s, arrow, row - 4 * s, L">")) NextPreset(1);
+      const float nameX = from + arrow + 4 * s, nameW = to - from - 2 * arrow - 8 * s;
+      Box(nameX, y + 2 * s, nameW, row - 4 * s, 0xFF2A241C);
+      const int now = PresetNow();
+      std::wstring name = now >= 0 ? g_presets[now].name[Language()] : Say(L"Own settings", L"Własne ustawienia");
+      if (Wide(name, 0) > nameW - 8 * s) { while (!name.empty() && Wide(name + L"...", 0) > nameW - 8 * s) name.pop_back(); name += L"..."; }
+      Write(nameX + (nameW - Wide(name, 0)) / 2, textY, name, 0, now >= 0 ? 0xFFF2D9A0 : 0xFFF0E6D2);
+      continue;
+    }
     if (e.sky) {
       Write(X + pad + 24 * s, textY, e.name[Language()], 0, 0xFFF0E6D2);
       if (over && g_right) SetWeather(0);
@@ -536,7 +677,10 @@ static void Draw() {
   // what the chosen one does, and what counts for all
   const float footY = Y + tall - foot;
   Box(X, footY, W, foot, 0xFF2A241C);
-  Write(X + pad, footY + 7 * s, kEntries[g_chosen].hint[Language()], 0, 0xFFF2D9A0);
+  std::wstring hint = kEntries[g_chosen].hint[Language()];
+  if (kEntries[g_chosen].file && !g_told.empty()) hint = g_told;
+  if (kEntries[g_chosen].preset) { const int now = PresetNow(); hint = now >= 0 ? g_presets[now].hint[Language()] : Say(L"Files from others belong into System\\zVisuals-presets", L"Pliki od innych wrzuć do System\\zVisuals-presets"); }
+  Write(X + pad, footY + 7 * s, hint, 0, 0xFFF2D9A0);
   Write(X + pad, footY + 27 * s, Say(L"Right button: back to the default. Changes are kept when the panel closes", L"Prawy przycisk: wartość domyślna. Zapis przy zamknięciu panelu"), 0, 0xFF9C917E);
   const float by = footY + foot - 34 * s, bh = 26 * s, bw = (W - 2 * pad - 16 * s) / 3;
   if (Button(X + pad, by, bw, bh, Say(L"Defaults", L"Domyślne"))) for (int i = 0; i < kCount; i++) Set(i, Usual(i));
@@ -584,13 +728,25 @@ static bool TestHand() {
   if (frame == 560) { Log("TEST panel: parry %d, should be 1", g_wanted.parry); g_right = true; }
   if (frame == 565) { Log("TEST panel: parry %d after a right click, should be 0", g_wanted.parry); }
   if (frame == 570) down = true;
+  // presets with the arrow at the right: what is there now, everything, only grass. Then one's own again, which go into a file, and only grass stays
+  auto told = [&](const char* what) { const int now = PresetNow(); Log("TEST preset: %s: %s of %u, water %.2f, grass %.2f, exposure %.2f, parry %d, scale %.2f", what, now >= 0 ? Plain(g_presets[now].name[0]).c_str() : "own", (unsigned)g_presets.size(), g_wanted.water, g_wanted.grass, g_wanted.daylight, g_wanted.parry, g_wanted.scale); };
+  const float next = X + W - 28 * s - 14 * s;
+  if (frame == 600) { place("Preset"); g_x = next; told("at first, should be own"); }
+  if (frame == 605) down = true;
+  if (frame == 640) { told("should be everything"); down = true; }
+  if (frame == 700) { told("should be only grass"); g_x = X + W * 0.30f + 14 * s; }
+  if (frame == 705 || frame == 710) down = true;
+  if (frame == 715) { told("should be own"); place("PresetFile"); g_x = next - 60 * s; }
+  if (frame == 720) down = true;
+  if (frame == 730) { told("should be a file"); down = true; }
+  if (frame == 760) { place("Preset"); g_x = next; for (int i = 0; i < 20 && PresetNow() != 1; i++) NextPreset(1); told("should be only grass"); }
   if (frame == 800) { g_catcher->HandleEvent(KEY_ESCAPE); Log("TEST panel: %s, game %s", g_open ? "STILL OPEN" : "closed", ogame->IsOnPause() ? "STILL PAUSED" : "goes on"); }
   return down;
 }
 static void Picture() {
   static int frame = 0;
   frame++;
-  for (int at : { 55, 155, 215, 341, 395, 550, 790 }) if (frame == at) { char path[64]; sprintf(path, "zVisuals-panel-%03d.bmp", at); Post_Save(path); }
+  for (int at : { 55, 155, 215, 341, 395, 550, 635, 695, 728, 755, 790 }) if (frame == at) { char path[64]; sprintf(path, "zVisuals-panel-%03d.bmp", at); Post_Save(path); }
 }
 
 static zCView* g_view = nullptr;

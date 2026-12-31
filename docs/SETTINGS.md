@@ -53,7 +53,7 @@ In the game: **F7**. In a file: `System\Gothic.ini`, section `[VISUALS]`, after 
 | `RoundBodies` | People, animals and trunks close by lose their corners |
 | `Materials` | Steel, leather, wood and wet stone shine in their own way |
 | `Skin` | Light goes a little way into skin, and shines around the edges of people |
-| `Wounds` | Blows leave wounds, fire burns and cold freezes |
+| `Wounds` | Blows leave wounds, fire burns and cold freezes. The last blow of a blade can take off a limb: of animals, and of people who die in a fight. Whoever is only knocked down keeps all of them |
 | `Marks` | Traces of a fight. Grass and plants get bloody, burnt or white with frost, and so do ground and walls. Red footprints. A save keeps them, and wounds as well |
 | `GroundDamage` | Craters, furrows and footprints. Fire spreads through meadows |
 | `Impact` | Splinters, dust, embers, cut grass and flashes |
@@ -61,6 +61,22 @@ In the game: **F7**. In a file: `System\Gothic.ini`, section `[VISUALS]`, after 
 | `Parry` | 1 = blades lock for a moment in a parry, and steel throws sparks. Off at first (0) |
 | `Shader` | 0 = only the light of the night |
 | `DriverThreads` | Only GD3D11. 1 = the driver of the graphics card may use threads of its own, 0 = it may not. Without this entry NVIDIA gets 1, which is a lot faster there, and all other cards 0, because AMD needs that |
+
+## Presets
+
+At the top of the panel (**F7**). *Everything* sets all effects to 100, *Only grass* leaves the game as it was and adds grass, *Default* is how zVisuals starts. The arrows go through the list, and your own settings stay in it until you close the panel. If you close it with another preset, your old settings are written into `Previous.ini`.
+
+*Write into a file* puts your settings into `System\zVisuals-presets\Preset 1.ini`. The name of the file is the name in the list, so you may rename it. To share it, send the file. To use one that you got, put it into the same folder and open the panel again. It looks like the section of `Gothic.ini`:
+
+```ini
+[VISUALS]
+Grass=100
+Water=60
+```
+
+What a file does not name gets its usual value.
+
+## With GD3D11
 
 With GD3D11 these do nothing: `SunShadows` (only for beams and dust), `FireShadows`, `LampLight`, `ValleyFog`, `RockShape`, `RoundBodies`, `SmoothOverTime`, `RenderScale`. GD3D11 has its own shadows, lamps, fog and wind.
 

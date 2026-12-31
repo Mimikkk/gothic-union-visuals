@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <unordered_map>
 #include "Scene.h"
 #include "Shapes.h"
@@ -519,10 +520,18 @@ static zCTexture* SkinOf(zCModel* model, zCMaterial* material) {
   const zCModelTexAniState& s = model->meshLibList[0]->texAniState;
   for (int k = 0; k < s.numNodeTex && k < 4 && s.nodeTexList; k++) if (s.nodeTexList[k] == t) {
     zCTexture* a = t;
-    for (int c = 0; c < 2; c++) for (int i = s.actAniFrames[c][k]; i > 0 && i < 64 && a->nextAni[c]; i--) a = a->nextAni[c];
+    for (int c = 0; c < 2; c++) for (int i = s.actAniFrames[c][k]; i > 0 && i < 100000 && a->nextAni[c]; i--) a = a->nextAni[c];
     return a;
   }
   return t;
+}
+static zCTexture* HeadSkin(zCModel* model, int part);
+// the same by the number of the part. Right after a load a body may not have its pictures yet
+static zCTexture* SkinAt(zCModel* model, int order) {
+  int at = 0;
+  if (model && order >= 1000) return HeadSkin(model, order - 1000);
+  if (model) for (int i = 0; i < model->meshSoftSkinList.GetNum(); i++) if (zCMeshSoftSkin* m = model->meshSoftSkinList[i]) for (int s = 0; s < m->numSubMeshes; s++) if (at++ == order) return SkinOf(model, m->subMeshList[s].material);
+  return nullptr;
 }
 static V3 g_mouth{};
 // the wound that the last blow made or tore open: its bone and its place there
@@ -530,7 +539,91 @@ struct Struck { zCModelNodeInst* bone = nullptr; V3 at{}; };
 static Struck g_struck;
 static bool g_severed = false; // did the last blow take a limb? Its pieces are the last ones of the list
 static oCNpc* g_whoCuts = nullptr;
-static bool Sever(oCNpc* npc, Body& body, zCModel* model, const std::vector<Skin>& skin, const std::vector<Bone>& bones, int hitBone, V3 hitAt, V3 move, float share) {
+static bool g_dies = false; // is this the end, or will he only lie on the ground?
+static void Bleed(V3 at, V3 out, V3 along, float share, int count);
+static const char* NameOfNode(const zCModelNodeInst* n) { const char* const s = n && n->protoNode ? n->protoNode->nodeName.ToChar() : nullptr; return s ? s : ""; }
+static bool Leg(const zCModelNodeInst* n) { for (const char* part : { "THIGH", "CALF", "FOOT" }) if (strstr(NameOfNode(n), part)) return true; return false; }
+// it flies off. calm: below 1 for what is heavy
+static void Throw(oCNpc* npc, std::vector<Piece>& made, V3 middle, V3 mouth, V3 move, float share, float calm) {
+  const V3 away = Unit(middle - mouth);
+  V3 v = (away * 0.7f + move * 0.9f + V3{ 0, 0.9f, 0 }) * (150 + 130 * share);
+  // An animal that fights somebody looks at him, so its head would fly into his face. It goes the way of the blade, to the side
+  if (g_whoCuts) {
+    const zVEC3 me = g_whoCuts->GetPositionWorld();
+    const V3 toward = Unit(V3{ me[0] - mouth.x, 0, me[2] - mouth.z }), aside = V3{ toward.z, 0, -toward.x };
+    const float left = Dot3(move, aside) < 0 ? -1.0f : 1.0f;
+    v = aside * (left * (280 + 70 * share)) + V3{ 0, 160, 0 };
+  }
+  v = v * calm;
+  const V3 axis = Unit({ Chance() - 0.5f, Chance() - 0.5f, Chance() - 0.5f });
+  const float spin = 4 + 7 * Chance();
+  float thick = 1e9f;
+  zTBBox3D box;
+  for (int i = 0; i < 3; i++) { box.mins[i] = 1e9f; box.maxs[i] = -1e9f; }
+  for (const Piece& p : made) for (const PieceCorner& c : p.corners) for (int i = 0; i < 3; i++) { box.mins[i] = std::min(box.mins[i], c.at[i]); box.maxs[i] = std::max(box.maxs[i], c.at[i]); }
+  for (int i = 0; i < 3; i++) thick = std::min(thick, (box.maxs[i] - box.mins[i]) * 0.40f);
+  const ULONGLONG now = GetTickCount64();
+  float far_ = 0;
+  for (const Piece& p : made) for (const PieceCorner& c : p.corners) far_ = std::max(far_, sqrtf(c.at[0] * c.at[0] + c.at[1] * c.at[1] + c.at[2] * c.at[2]));
+  for (Piece& p : made) {
+    p.far_ = far_;
+    if (g_whoCuts) { const zVEC3 me = g_whoCuts->GetPositionWorld(); p.by = { me[0], me[1], me[2] }; p.struck = g_whoCuts != oCNpc::player; }
+    p.key = ++g_keys % 60000 + 1; p.at = middle + away * 5; p.v = v; p.axis = axis; p.spin = spin; p.thick = std::max(thick, 2.0f); p.born = now;
+    p.home = mouth; p.who = g_whoCuts; p.low = mouth - middle; p.tip = p.low;
+    { float most = 0; std::vector<float> all; for (const PieceCorner& c : p.corners) { const V3 d = V3{ c.at[0], c.at[1], c.at[2] } - p.low; if (Dot3(d, d) > most) { most = Dot3(d, d); p.tip = p.low + d; } }
+      const V3 l = p.tip - p.low; for (const PieceCorner& c : p.corners) { const V3 d = V3{ c.at[0], c.at[1], c.at[2] } - p.low, e = d - l * std::clamp(Dot3(d, l) / std::max(Dot3(l, l), 1.0f), 0.0f, 1.0f); all.push_back(sqrtf(Dot3(e, e))); }
+      if (all.size() > 9) { std::nth_element(all.begin(), all.begin() + all.size() * 9 / 10, all.end()); p.round = std::clamp(all[all.size() * 9 / 10], 4.0f, 22.0f); } }
+    { const zVEC3 c = npc->GetPositionWorld(), f = npc->GetAtVectorWorld(); p.own[0] = { c[0] + f[0] * 30, c[1], c[2] + f[2] * 30 }; p.own[1] = { c[0] - f[0] * 45, c[1], c[2] - f[2] * 45 }; p.body = !npc->IsHuman(); }
+    // for tests: ZVISUALS_STILL=1 leaves it in the air where it was, to compare its size with that of the body
+    static const bool still = IsTest() && GetEnvironmentVariableA("ZVISUALS_STILL", nullptr, 0) > 0;
+    if (still) { p.at = middle; p.rests = true; }
+    g_pieces.push_back(std::move(p));
+  }
+  if (g_pieces.size() > 24) g_pieces.erase(g_pieces.begin(), g_pieces.begin() + (g_pieces.size() - 24));
+}
+static void Spill(bool dry, V3 mouth, V3 away, V3 move) {
+  { // out of the neck and down, not back below the belly
+    const float in = Dot3(move, away);
+    const V3 side_ = move - away * std::min(in, 0.0f);
+    Bleed(mouth, away, Unit(side_ * 0.35f + away * 0.5f - V3{ 0, 0.6f, 0 }), 1, dry ? 0 : 70); }
+  if (g_set.marks > 0 && !dry) {
+    SceneHit h;
+    const V3 from = mouth + away * 6;
+    const float down[3] = { 0, -320, 0 };
+    if (Scene_Trace(&from.x, down, h, true) && h.land != LAND_WATER && h.n[1] > 0.6f) { const V3 n{ h.n[0], h.n[1], h.n[2] }, along = Unit(Cross3(n, { 1, 0.1f, 0.2f })); Marks_Add({ MARK_POOL, { h.at[0], h.at[1], h.at[2] }, { n.x, n.y, n.z }, { along.x, along.y, along.z }, 50, 54, h.grassy ? 16.0f : 9.0f, 2, 320 }); }
+  }
+}
+// The scripts make some people fat and others thin: the game moves each corner of the skin along its normal while it draws, up to 2 cm. A part that was cut off is
+// as thick as it was on the body
+static std::vector<Skin> Fattened(zCModel* model, const std::vector<Skin>& skin) {
+  std::vector<Skin> all = skin;
+  const float fat = std::clamp(model->fatness, -4.0f, 8.0f);
+  if (fabsf(fat) < 0.05f) return all;
+  std::vector<V3> n(all.size());
+  size_t first = 0;
+  for (int s = 0; s < model->meshSoftSkinList.GetNum(); s++) {
+    zCMeshSoftSkin* const mesh = model->meshSoftSkinList[s];
+    if (!mesh || first >= all.size() || all[first].mesh != mesh) continue;
+    const int points = mesh->posList.GetNum();
+    V3 mid{};
+    for (int v = 0; v < points && first + v < all.size(); v++) mid = mid + all[first + v].at * (1.0f / points);
+    float way = 0;
+    for (int m = 0; m < mesh->numSubMeshes; m++) { auto& sub = mesh->subMeshList[m]; for (int t = 0; t < sub.triList.GetNum(); t++) {
+      size_t k[3]; bool good = true;
+      for (int c = 0; c < 3; c++) { const int w = sub.triList[t].wedge[c], at = w < sub.wedgeList.GetNum() ? sub.wedgeList[w].position : points; good &= at < points && first + at < all.size(); k[c] = first + at; }
+      if (!good) continue;
+      const V3 out = Cross3(all[k[1]].at - all[k[0]].at, all[k[2]].at - all[k[0]].at);
+      way += Dot3(out, all[k[0]].at - mid); // six times the room inside: its sign tells which way the triangles look
+      for (size_t i : k) n[i] = n[i] + out;
+    } }
+    for (int v = 0; v < points && first + v < all.size(); v++) all[first + v].at = all[first + v].at + Unit(n[first + v]) * (way < 0 ? -fat : fat);
+    first += points;
+  }
+  return all;
+}
+static bool Sever(oCNpc* npc, Body& body, zCModel* model, const std::vector<Skin>& thin, const std::vector<Bone>& bones, int hitBone, V3 hitAt, V3 move, float share) {
+  const std::vector<Skin> skin = Fattened(model, thin);
+  const bool person = npc->IsHuman();
   auto limb = [](zCModelNodeInst* n) {
     const char* name = n && n->protoNode ? n->protoNode->nodeName.ToChar() : nullptr;
     if (!name) return false;
@@ -796,7 +889,8 @@ static bool Sever(oCNpc* npc, Body& body, zCModel* model, const std::vector<Skin
   if (made.empty() || !rings) return false;
   ring = 0;
   for (float r : neck.at) ring += r / 40;
-  ring = std::clamp(ring, 4.0f, 45.0f);
+  if (person && ring > (strstr(NameOfNode(node), "THIGH") ? 17.0f : Leg(node) ? 16.0f : 14.0f)) { if (IsTest()) Log("TEST person: %s is %.1f cm wide, more than the limb", NameOfNode(node), ring); return false; }
+  ring = std::clamp(ring, person ? 2.5f : 4.0f, 45.0f);
   // The face of the cut has no picture. It gets its place in cm instead, seen from the middle: a dark rim, muscle, and a little hollow or round
   const V3 heart = mouth;
   auto rimOf = [&](int k, float more) { auto at = [&](int i) { const float a = (i % 40) * 6.2831853f / 40 - 3.14159265f; return mouth + (faceX * cosf(a) + faceY * sinf(a)) * (neck.at[i % 40] * more) + face * wave(a); }; return Rim{ at(k), at(k + 1) }; };
@@ -804,7 +898,7 @@ static bool Sever(oCNpc* npc, Body& body, zCModel* model, const std::vector<Skin
   auto tufts = [&](std::vector<PieceCorner>& to, V3 less, float ahead, float more) {
     std::vector<std::pair<float, const PieceCorner*>> fur;
     for (const PieceCorner& c : to) { const V3 d = V3{ c.at[0], c.at[1], c.at[2] } + less - mouth; const float a = atan2f(Dot3(d, faceY), Dot3(d, faceX)); if (((c.set >> 8) & 0xFF) == 0 && fabsf(Dot3(d, face) - wave(a)) < 0.25f) fur.push_back({ a, &c }); }
-    if (fur.size() < 6) return;
+    if (fur.size() < 6 || person) return;
     std::vector<PieceCorner> made_;
     for (int k = 0; k < 40; k++) {
       const float dice = fabsf(sinf(k * 12.9898f + mouth.x) * 43.7f), own = dice - floorf(dice);
@@ -836,38 +930,10 @@ static bool Sever(oCNpc* npc, Body& body, zCModel* model, const std::vector<Skin
   { Piece* most = &made[0]; for (Piece& p : made) if (p.corners.size() > most->corners.size()) most = &p; tufts(most->corners, middle, -1, 1.03f); for (int k = 0; k < 40; k++) cover(rimOf(k, 1.03f), std::min(3.0f / ring, 0.3f), face * -1, middle, most->corners); }
   if (IsTest()) Log("TEST cut: %d edges on the rim, ring %.1f cm, plane moved %.1f cm, %d corners of the limb stay with the body", edges, ring, front, (int)stays.size());
   const V3 away = Unit(middle - mouth);
-  V3 v = (away * 0.7f + move * 0.9f + V3{ 0, 0.9f, 0 }) * (150 + 130 * share);
-  // An animal that fights somebody looks at him, so its head would fly into his face. It goes the way of the blade, to the side
-  if (g_whoCuts) {
-    const zVEC3 me = g_whoCuts->GetPositionWorld();
-    const V3 toward = Unit(V3{ me[0] - mouth.x, 0, me[2] - mouth.z }), aside = V3{ toward.z, 0, -toward.x };
-    const float left = Dot3(move, aside) < 0 ? -1.0f : 1.0f;
-    v = aside * (left * (280 + 70 * share)) + V3{ 0, 160, 0 };
-  }
-  const V3 axis = Unit({ Chance() - 0.5f, Chance() - 0.5f, Chance() - 0.5f });
-  const float spin = 4 + 7 * Chance();
-  float thick = 1e9f;
-  zTBBox3D box;
-  for (int i = 0; i < 3; i++) { box.mins[i] = 1e9f; box.maxs[i] = -1e9f; }
-  for (const Piece& p : made) for (const PieceCorner& c : p.corners) for (int i = 0; i < 3; i++) { box.mins[i] = std::min(box.mins[i], c.at[i]); box.maxs[i] = std::max(box.maxs[i], c.at[i]); }
-  for (int i = 0; i < 3; i++) thick = std::min(thick, (box.maxs[i] - box.mins[i]) * 0.40f);
   const ULONGLONG now = GetTickCount64();
   const zCTexture* const lidSkin = made[0].skin;
-  const int lidKey = (g_keys + 1) % 60000 + 1;
-  float far_ = 0;
-  for (const Piece& p : made) for (const PieceCorner& c : p.corners) far_ = std::max(far_, sqrtf(c.at[0] * c.at[0] + c.at[1] * c.at[1] + c.at[2] * c.at[2]));
-  for (Piece& p : made) {
-    p.far_ = far_;
-    if (g_whoCuts) { const zVEC3 me = g_whoCuts->GetPositionWorld(); p.by = { me[0], me[1], me[2] }; p.struck = g_whoCuts != oCNpc::player; }
-    p.key = ++g_keys % 60000 + 1; p.at = middle + away * 5; p.v = v; p.axis = axis; p.spin = spin; p.thick = std::max(thick, 2.0f); p.born = now;
-    p.home = mouth; p.who = g_whoCuts; p.low = mouth - middle; p.tip = p.low;
-    { float most = 0; std::vector<float> all; for (const PieceCorner& c : p.corners) { const V3 d = V3{ c.at[0], c.at[1], c.at[2] } - p.low; if (Dot3(d, d) > most) { most = Dot3(d, d); p.tip = p.low + d; } }
-      const V3 l = p.tip - p.low; for (const PieceCorner& c : p.corners) { const V3 d = V3{ c.at[0], c.at[1], c.at[2] } - p.low, e = d - l * std::clamp(Dot3(d, l) / std::max(Dot3(l, l), 1.0f), 0.0f, 1.0f); all.push_back(sqrtf(Dot3(e, e))); }
-      if (all.size() > 9) { std::nth_element(all.begin(), all.begin() + all.size() * 9 / 10, all.end()); p.round = std::clamp(all[all.size() * 9 / 10], 4.0f, 22.0f); } }
-    { const zVEC3 c = npc->GetPositionWorld(), f = npc->GetAtVectorWorld(); p.own[0] = { c[0] + f[0] * 30, c[1], c[2] + f[2] * 30 }; p.own[1] = { c[0] - f[0] * 45, c[1], c[2] - f[2] * 45 }; p.body = !npc->IsHuman(); }
-    g_pieces.push_back(std::move(p));
-  }
-  if (g_pieces.size() > 24) g_pieces.erase(g_pieces.begin(), g_pieces.begin() + (g_pieces.size() - 24));
+  const int lidKey = (g_keys + 1) % 60000 + 1, lidOrder = made[0].order;
+  Throw(npc, made, middle, mouth, move, share, person && Leg(node) ? 0.45f : 1.0f);
   // the stump
   Wound w{};
   w.kind = STUMP;
@@ -881,7 +947,7 @@ static bool Sever(oCNpc* npc, Body& body, zCModel* model, const std::vector<Skin
   // what of the rest hangs on the limb with a part of its weight would be pulled along: it goes to the same bone, at the place where it is now
   if (carries >= 0) for (size_t i = 0; i < skin.size(); i++) if (skin[i].mesh && !in[i]) for (int k = 0; k < skin[i].count; k++) {
     const int offset = skin[i].first + k * 17, b = skin[i].mesh->vertWeightStream[offset + 16];
-    if (b < model->nodeList.GetNum() && Under(model->nodeList[b], node)) { const Bone& to = bones[carries]; cut.loose.push_back({ skin[i].mesh, offset, Back(to, skin[i].at - V3{ to.m[0][3], to.m[1][3], to.m[2][3] }) }); }
+    if (b < model->nodeList.GetNum() && Under(model->nodeList[b], node)) { const Bone& to = bones[carries]; cut.loose.push_back({ skin[i].mesh, offset, Back(to, thin[i].at - V3{ to.m[0][3], to.m[1][3], to.m[2][3] }) }); }
   }
   memcpy(w.at, &seen, 12);
   if (cut.stays) for (int i = 0; i < model->nodeList.GetNum(); i++) if (model->nodeList[i] == cut.stays) { w.bone = cut.stays; memcpy(w.at, &cut.hollow, 12); const V3 o2 = Unit(Back(bones[i], away)), s2 = Unit(Cross3({ 0.3f, 1, 0.2f }, o2)); outStays = o2; sideStays = s2; }
@@ -895,16 +961,7 @@ static bool Sever(oCNpc* npc, Body& body, zCModel* model, const std::vector<Skin
   }
   w.size = ring; w.seed = Chance() * 0.95f; w.left = w.goal = 1; w.born = now;
   body.wounds.push_back(std::move(w));
-  { // out of the neck and down, not back below the belly
-    const float in = Dot3(move, away);
-    const V3 side_ = move - away * std::min(in, 0.0f);
-    Bleed(mouth, away, Unit(side_ * 0.35f + away * 0.5f - V3{ 0, 0.6f, 0 }), 1, body.dry ? 0 : 70); }
-  if (g_set.marks > 0 && !body.dry) {
-    SceneHit h;
-    const V3 from = mouth + away * 6;
-    const float down[3] = { 0, -320, 0 };
-    if (Scene_Trace(&from.x, down, h, true) && h.land != LAND_WATER && h.n[1] > 0.6f) { const V3 n{ h.n[0], h.n[1], h.n[2] }, along = Unit(Cross3(n, { 1, 0.1f, 0.2f })); Marks_Add({ MARK_POOL, { h.at[0], h.at[1], h.at[2] }, { n.x, n.y, n.z }, { along.x, along.y, along.z }, 50, 54, h.grassy ? 16.0f : 9.0f, 2, 320 }); }
-  }
+  Spill(body.dry, mouth, away, move);
   if (IsTest()) Log("TEST cut off %s: %d of %d corners, %d pieces, ring %.1f", node->protoNode->nodeName.ToChar(), count, all, (int)made.size(), ring);
   // what lies between the limb and the bone that carries the stump keeps the pose of this moment. Bent later on, the neck would slip out of its end
   if (cut.stays) for (zCModelNodeInst* p = node->parentNode; p && p != cut.stays; p = p->parentNode) { if (!Under(p, cut.stays)) { cut.stiff.clear(); break; } cut.stiff.push_back({ p, p->trafo }); }
@@ -916,12 +973,202 @@ static bool Sever(oCNpc* npc, Body& body, zCModel* model, const std::vector<Skin
     for (PieceCorner& c : stays) { const V3 at = pull({ c.at[0], c.at[1], c.at[2] }, 1, 12); memcpy(c.at, &at, 12); }
     tufts(stays, {}, 1, 1); for (int k = 0; k < 40; k++) cover(rimOf(k, 1), -std::min(3.0f / ring, 0.3f), face, {}, stays);
     for (PieceCorner c : stays) { const V3 at = Back(to, V3{ c.at[0], c.at[1], c.at[2] } - V3{ to.m[0][3], to.m[1][3], to.m[2][3] }), nn = Unit(Back(to, V3{ c.n[0], c.n[1], c.n[2] })); memcpy(c.at, &at, 12); memcpy(c.n, &nn, 12); cut.lid.push_back(c); }
-    cut.key = lidKey; cut.order = made[0].order;
+    cut.key = lidKey; cut.order = lidOrder;
     cut.lidName = Post_Is11() && lidSkin ? (const void*)lidSkin : (const void*)(size_t)lidKey;
   }
   body.cuts.push_back(std::move(cut));
   return true;
 }
+// ---------------------------------------------------------------- people
+// The head of a person is no part of the skin: it is a mesh of its own that hangs on a bone. Its pictures are frames as well
+static const int kHead = 1000;
+static zCTexture* FrameOf(zCTexture* t, const zCModelTexAniState& s) {
+  if (t) for (int k = 0; k < s.numNodeTex && k < 4 && s.nodeTexList; k++) if (s.nodeTexList[k] == t) {
+    for (int c = 0; c < 2; c++) for (int i = s.actAniFrames[c][k]; i > 0 && i < 100000 && t->nextAni[c]; i--) t = t->nextAni[c];
+    break;
+  }
+  return t;
+}
+static zCProgMeshProto* HeadOf(zCModel* model, int& node, zCMorphMesh** morph = nullptr) {
+  for (int i = 0; i < model->nodeList.GetNum(); i++) {
+    zCModelNodeInst* const n = model->nodeList[i];
+    if (!n->nodeVisual || !strstr(NameOfNode(n), "HEAD")) continue;
+    node = i;
+    if (zCMorphMesh* const m = zDYNAMIC_CAST<zCMorphMesh>(n->nodeVisual)) { if (morph) *morph = m; return m->morphMesh; }
+    if (zCProgMeshProto* const m = zDYNAMIC_CAST<zCProgMeshProto>(n->nodeVisual)) return m;
+  }
+  return nullptr;
+}
+static zCTexture* HeadSkin(zCModel* model, int part) {
+  int node = 0;
+  zCMorphMesh* morph = nullptr;
+  zCProgMeshProto* const mesh = HeadOf(model, node, &morph);
+  if (!mesh || part >= mesh->numSubMeshes || !mesh->subMeshList[part].material) return nullptr;
+  zCTexture* const t = mesh->subMeshList[part].material->texture;
+  return morph ? FrameOf(t, morph->texAniState) : t;
+}
+// the edge of a hole in a mesh, in 40 directions: how far it is from the middle, and how high
+struct Hole { V3 mid{}, face{}, x{}, y{}; float at[40], up[40], wide = 0; };
+static Hole HoleOf(const std::vector<V3>& edge, V3 face) {
+  Hole h;
+  h.face = face;
+  for (const V3& e : edge) h.mid = h.mid + e * (1.0f / edge.size());
+  h.x = Unit(Cross3(fabsf(face.y) < 0.8f ? V3{ 0, 1, 0 } : V3{ 1, 0, 0 }, face)); h.y = Cross3(face, h.x);
+  for (int k = 0; k < 40; k++) {
+    float far_ = 0, up = 0, weight = 0;
+    for (const V3& e : edge) {
+      const V3 d = e - h.mid;
+      const float px = Dot3(d, h.x), py = Dot3(d, h.y);
+      float turn = fabsf(atan2f(py, px) - (k * 6.2831853f / 40 - 3.14159265f));
+      turn = std::min(turn, 6.2831853f - turn);
+      const float w = expf(-turn * turn * 22) + 1e-5f;
+      far_ += sqrtf(px * px + py * py) * w; up += Dot3(d, face) * w; weight += w;
+    }
+    h.at[k] = far_ / weight; h.up[k] = up / weight; h.wide += h.at[k] / 40;
+  }
+  return h;
+}
+// It is closed with what is inside of a neck: a dark rim, muscle, and a little hollow or round (see cover in Sever). way: 1 = seen from where the head was, -1 = from below
+static void Close(const Hole& h, float way, V3 less, std::vector<PieceCorner>& to) {
+  static const float kRow[4] = { 0, 0.50f, 0.86f, 1 };
+  static const DWORD kIn[4] = { 0xFF0000, 0xC00000, 0x580000, 0x1C0000 };
+  auto put = [&](int k, int row) {
+    k %= 40;
+    const float f = kRow[row], a = k * 6.2831853f / 40 - 3.14159265f, jag = row == 1 || row == 2 ? sinf(a * 3 + 1.3f) * 0.5f + sinf(a * 7 + 0.4f) * 0.5f : 0;
+    const V3 out = h.x * cosf(a) + h.y * sinf(a), d = out * (h.at[k] * f);
+    const V3 at = h.mid + d + h.face * (h.up[k] * f + h.wide * (way * -0.22f * (1 - f * f) + 0.055f * jag));
+    to.push_back(Corner(at - less, h.at[k] * f * cosf(a), h.at[k] * f * sinf(a), Unit(h.face * way + out * (f * 0.35f)), 0x99000000 | kIn[row] | (DWORD)(std::min(h.wide, 59.0f) * 255 / 60) << 8));
+  };
+  for (int k = 0; k < 40; k++) for (int row = 0; row < 3; row++) { if (row) { put(k, row); put(k + 1, row); put(k + 1, row + 1); } put(k, row); put(k + 1, row + 1); put(k, row + 1); }
+}
+// Where a mesh is open: edges with only one triangle, those that hang together as one
+static std::vector<std::vector<V3>> HolesIn(const std::vector<V3>& at, const std::vector<int>& triangles) {
+  std::map<std::pair<int, int>, int> edges;
+  for (size_t t = 0; t + 2 < triangles.size(); t += 3) for (int c = 0; c < 3; c++) { const int a = triangles[t + c], b = triangles[t + (c + 1) % 3]; if (a != b) edges[{ std::min(a, b), std::max(a, b) }]++; }
+  std::unordered_map<int, int> up;
+  auto top = [&](int a) { while (up.count(a) && up[a] != a) a = up[a]; return a; };
+  for (const auto& e : edges) if (e.second == 1) { for (int a : { e.first.first, e.first.second }) if (!up.count(a)) up[a] = a; up[top(e.first.first)] = top(e.first.second); }
+  std::map<int, std::vector<V3>> all;
+  for (const auto& u : up) all[top(u.first)].push_back(at[u.first]);
+  std::vector<std::vector<V3>> out;
+  for (auto& a : all) if (a.second.size() >= 5) out.push_back(std::move(a.second));
+  return out;
+}
+static void TrianglesOf(zCProgMeshProto* mesh, int first, std::vector<int>& to) {
+  const int points = mesh->posList.GetNum();
+  for (int s = 0; s < mesh->numSubMeshes; s++) { auto& sub = mesh->subMeshList[s]; for (int t = 0; t < sub.triList.GetNum(); t++) {
+    int k[3]; bool good = true;
+    for (int c = 0; c < 3; c++) { const int w = sub.triList[t].wedge[c]; k[c] = w < sub.wedgeList.GetNum() ? sub.wedgeList[w].position : points; good &= k[c] < points; }
+    if (good) for (int i : k) to.push_back(first + i);
+  } }
+}
+static V3 MiddleOf(const std::vector<V3>& all) { V3 m{}; for (const V3& a : all) m = m + a * (1.0f / all.size()); return m; }
+static bool Behead(oCNpc* npc, Body& body, zCModel* model, const std::vector<Skin>& thin, const std::vector<Bone>& bones, V3 move, float share) {
+  const std::vector<Skin> skin = Fattened(model, thin);
+  int at = -1;
+  zCProgMeshProto* const mesh = HeadOf(model, at);
+  if (!mesh || mesh->posList.GetNum() < 12 || !model->nodeList[at]->parentNode) {
+    if (IsTest()) { Log("TEST person: no head, %d corners", mesh ? mesh->posList.GetNum() : -1); for (int i = 0; i < model->nodeList.GetNum(); i++) if (zCVisual* const v = model->nodeList[i]->nodeVisual) Log("TEST person: %s has a %s %s", NameOfNode(model->nodeList[i]), v->_GetClassDef() ? v->_GetClassDef()->className.ToChar() : "?", zSTRING(v->GetVisualName()).ToChar()); }
+    return false;
+  }
+  zCModelNodeInst* const node = model->nodeList[at], * const stays = node->parentNode;
+  for (const Cut& c : body.cuts) if (Under(node, c.node)) return false;
+  int neck = 0;
+  for (int i = 0; i < model->nodeList.GetNum(); i++) if (model->nodeList[i] == stays) neck = i;
+  auto joint = [&](int i) { return V3{ bones[i].m[0][3], bones[i].m[1][3], bones[i].m[2][3] }; };
+  std::vector<V3> points;
+  // the head of somebody fat is larger as a whole
+  const float large = std::clamp(1 + model->fatness * 0.02f, 0.8f, 1.3f);
+  for (int v = 0; v < mesh->posList.GetNum(); v++) points.push_back(Go(bones[at], V3{ mesh->posList[v][0], mesh->posList[v][1], mesh->posList[v][2] } * large));
+  const V3 middle = MiddleOf(points), up = Unit(middle - joint(neck));
+  std::vector<int> triangles;
+  TrianglesOf(mesh, 0, triangles);
+  // the lowest hole of the head is its neck. Without one its lowest corners are taken
+  std::vector<V3> edge;
+  float low = 1e9f;
+  for (auto& h : HolesIn(points, triangles)) if (const float z = Dot3(MiddleOf(h) - middle, up); z < low && z < 0) { low = z; edge = h; }
+  if (edge.empty()) { float least = 1e9f; for (const V3& p : points) least = std::min(least, Dot3(p, up)); for (float more = 2; more < 9 && edge.size() < 6; more += 1) { edge.clear(); for (const V3& p : points) if (Dot3(p, up) < least + more) edge.push_back(p); } if (IsTest()) Log("TEST person: a head without a hole, %d corners below", (int)edge.size()); if (edge.size() < 3) return false; }
+  const Hole above = HoleOf(edge, up);
+  if (above.wide > 14 || above.wide < 2) { if (IsTest()) Log("TEST person: the neck is %.1f cm wide", above.wide); return false; }
+  // the hole of the body right below it. A collar may have none: then it is closed where the head was
+  std::vector<V3> all;
+  std::vector<int> corners;
+  for (int m = 0; m < model->meshSoftSkinList.GetNum(); m++) {
+    zCMeshSoftSkin* const s = model->meshSoftSkinList[m];
+    if (!s || all.size() >= skin.size() || skin[all.size()].mesh != s) continue;
+    const size_t first = all.size();
+    for (int v = 0; v < s->posList.GetNum() && first + v < skin.size(); v++) all.push_back(skin[first + v].at);
+    TrianglesOf(s, (int)first, corners);
+  }
+  Hole below = above;
+  float near_ = 16;
+  bool own = false;
+  for (int k : corners) if (k >= (int)all.size()) { if (IsTest()) Log("TEST person: the skin does not fit"); return false; }
+  for (auto& h : HolesIn(all, corners)) { const V3 d = MiddleOf(h) - above.mid; const float far_ = sqrtf(Dot3(d, d)); if (far_ >= near_) continue; const Hole now = HoleOf(h, up); if (now.wide < 14 && now.wide > 2) { near_ = far_; below = now; own = true; } }
+  if (!own) { below.mid = below.mid + up * -0.5f; for (float& f : below.at) f *= 0.96f; }
+  std::vector<Piece> made;
+  for (int s = 0; s < mesh->numSubMeshes; s++) {
+    auto& sub = mesh->subMeshList[s];
+    Piece p{};
+    p.npc = npc; p.order = kHead + s; p.skin = HeadSkin(model, s);
+    // the teeth are a small picture with holes. The mouth is shut
+    if (IsTest()) Log("TEST person: part %d of the head: %d triangles, %s", s, sub.triList.GetNum(), p.skin ? zSTRING(p.skin->GetObjectName()).ToChar() : "no picture");
+    if (p.skin && p.skin->hasAlpha && sub.triList.GetNum() * 4 < (int)triangles.size() / 3) continue;
+    for (int t = 0; t < sub.triList.GetNum(); t++) for (int c = 0; c < 3; c++) {
+      const int w = sub.triList[t].wedge[c];
+      if (w >= sub.wedgeList.GetNum() || sub.wedgeList[w].position >= (int)points.size()) { p.corners.resize(p.corners.size() / 3 * 3); break; }
+      const auto& e = sub.wedgeList[w];
+      const V3 to = points[e.position];
+      const DWORD wet = (DWORD)(158 * std::clamp(1 - fabsf(Dot3(to - above.mid, up)) / 4.0f, 0.0f, 1.0f)) << 16;
+      p.corners.push_back(Corner(to - middle, e.texUV[0], e.texUV[1], Unit(Turn(bones[at], { e.normal[0], e.normal[1], e.normal[2] })), 0x99000000 | wet));
+    }
+    if (!p.corners.empty()) made.push_back(std::move(p));
+  }
+  if (made.empty()) { if (IsTest()) Log("TEST person: a head without triangles"); return false; }
+  { Piece* most = &made[0]; for (Piece& p : made) if (p.corners.size() > most->corners.size()) most = &p; Close(above, -1, middle, most->corners); }
+  const ULONGLONG now = GetTickCount64();
+  Cut cut{};
+  cut.node = node; cut.stays = stays;
+  const Bone& to = bones[neck];
+  cut.hollow = Back(to, below.mid - up * (below.wide * 0.8f) - joint(neck));
+  cut.key = ++g_keys % 60000 + 1; cut.order = 0; // a number of its own: it wears the picture of the body, and the head another one
+  { zCTexture* const worn = Post_Is11() ? SkinAt(model, 0) : nullptr; cut.lidName = worn ? (const void*)worn : (const void*)(size_t)cut.key; }
+  Close(below, 1, joint(neck), cut.lid);
+  for (PieceCorner& c : cut.lid) { const V3 p = Back(to, { c.at[0], c.at[1], c.at[2] }), n = Unit(Back(to, { c.n[0], c.n[1], c.n[2] })); memcpy(c.at, &p, 12); memcpy(c.n, &n, 12); }
+  for (zCModelNodeInst* p = stays; p && strstr(NameOfNode(p), "NECK"); p = p->parentNode) cut.neck.push_back({ p, p->trafo });
+  g_mouth = below.mid;
+  Throw(npc, made, middle, above.mid, move, share, 0.85f);
+  Wound w{};
+  w.kind = STUMP; w.bone = stays;
+  const V3 deep = Back(to, below.mid - up * (below.wide * 0.55f) - joint(neck)), out = Unit(Back(to, up)), side = Unit(Cross3({ 0.3f, 1, 0.2f }, out));
+  memcpy(w.at, &deep, 12); memcpy(w.out, &out, 12); memcpy(w.along, &side, 12);
+  w.size = below.wide; w.seed = Chance() * 0.95f; w.left = w.goal = 1; w.born = now;
+  body.wounds.push_back(std::move(w));
+  Spill(body.dry, below.mid, up, move);
+  if (IsTest()) Log("TEST cut off %s: head %.1f cm wide, body %.1f (%s), %.1f cm apart, %d pieces, %d corners", NameOfNode(node), above.wide, below.wide, own ? "a hole of its own" : "no hole", sqrtf(Dot3(below.mid - above.mid, below.mid - above.mid)), (int)made.size(), (int)points.size());
+  body.cuts.push_back(std::move(cut));
+  return true;
+}
+// The limb whose joint is closest to the blade. If that one cannot be cut, because a robe hangs on it, the next one
+static const char* g_limbWanted = nullptr; // for tests
+static bool SeverPerson(oCNpc* npc, Body& body, zCModel* model, const std::vector<Skin>& skin, const std::vector<Bone>& bones, V3 hitAt, V3 move, float share) {
+  std::vector<std::pair<float, int>> ways;
+  for (int i = 0; i < model->nodeList.GetNum(); i++) {
+    const char* const name = NameOfNode(model->nodeList[i]);
+    float easy = 0;
+    if (strstr(name, "HEAD")) easy = 0.7f;
+    for (const char* part : { "UPPERARM", "FOREARM", "THIGH", "CALF" }) if (strstr(name, part)) easy = 1;
+    if (strstr(name, "ZS_") || easy == 0 || (g_limbWanted && !strstr(name, g_limbWanted))) continue;
+    const V3 d = V3{ bones[i].m[0][3], bones[i].m[1][3], bones[i].m[2][3] } - hitAt;
+    const float far_ = sqrtf(Dot3(d, d)) * easy;
+    if (far_ < 60 || g_limbWanted) ways.push_back({ far_, i });
+  }
+  std::sort(ways.begin(), ways.end());
+  if (IsTest()) { std::string all; for (const auto& w : ways) all += std::string(" ") + NameOfNode(model->nodeList[w.second]) + " " + std::to_string((int)w.first); Log("TEST person: fatness %.2f, scale %.2f %.2f %.2f, ways%s", model->fatness, model->modelScaleOn ? model->modelScale[0] : 1.0f, model->modelScaleOn ? model->modelScale[1] : 1.0f, model->modelScaleOn ? model->modelScale[2] : 1.0f, all.c_str()); if (ways.empty()) for (int i = 0; i < model->nodeList.GetNum(); i++) Log("TEST person: bone %s%s", NameOfNode(model->nodeList[i]), model->nodeList[i]->nodeVisual ? " with a visual" : ""); }
+  for (size_t k = 0; k < ways.size() && k < 3; k++) if (strstr(NameOfNode(model->nodeList[ways[k].second]), "HEAD") ? Behead(npc, body, model, skin, bones, move, share) : Sever(npc, body, model, skin, bones, ways[k].second, hitAt, move, share)) return true;
+  return false;
+}
+void Wounds_TestLimb(const char* name) { g_limbWanted = name; }
 static bool Exists(const oCNpc* npc) {
   if (npc == oCNpc::player) return npc != nullptr;
   if (!npc || !ogame || !ogame->GetGameWorld() || !ogame->GetGameWorld()->voblist_npcs) return false;
@@ -1006,6 +1253,7 @@ const std::vector<PieceNow>& Wounds_Pieces() {
     }
     p.now = p.corners;
     for (PieceCorner& k : p.now) { const V3 at = p.at + turn(k.at), n = turn(k.n); memcpy(k.at, &at, 12); memcpy(k.n, &n, 12); }
+    if (Post_Is11() && !p.skin && p.npc) p.skin = SkinAt(p.npc->GetModel(), p.order);
     all.push_back({ Post_Is11() && p.skin ? (const void*)p.skin : (const void*)(size_t)p.key, p.now.data(), (int)p.now.size() });
   }
   for (const Lid& l : g_lids) all.push_back({ l.name, l.now.data(), (int)l.now.size() });
@@ -1424,7 +1672,9 @@ static void Hurt(oCNpc* npc, int kind, V3 from, float share, float high, const T
   // the oldest one makes room
   // the last blow of a blade takes a limb with it, if it was heavy enough. Then that is the wound, and there is no second one
   if (IsTest() && deadly) Log("TEST deadly: kind %d, share %.2f, hit bone %d", (int)kind, share, hit->bone);
-  if (deadly && kind == SLASH && !npc->IsHuman() && share > 0.12f && Sever(npc, body, model, skin, bones, hit->bone, hit->at, touch ? touch->move : Unit(hit->at - from), share)) {
+  // a person only if he really dies of it. Most are beaten to the ground, and get up again
+  const V3 swept = touch ? touch->move : Unit(hit->at - from);
+  if (deadly && kind == SLASH && share > 0.12f && (npc->IsHuman() ? g_dies && SeverPerson(npc, body, model, skin, bones, hit->at, swept, share) : Sever(npc, body, model, skin, bones, hit->bone, hit->at, swept, share))) {
     g_hitAt = g_mouth; g_severed = true;
     if (zCModelNodeInst* const stays = body.cuts.back().stays) { const Bone b = BoneOf(npc, model, stays); g_struck = { stays, Back(b, g_mouth - V3{ b.m[0][3], b.m[1][3], b.m[2][3] }) }; }
     return;
@@ -2113,6 +2363,15 @@ void __fastcall DamageHit_h(oCNpc* npc, void* edx, oCNpc::oSDamageDescriptor& d)
   g_drawnOff = {};
   for (const Apart& a : g_aparts) if (a.npc == npc) g_drawnOff = a.off;
   if (near_) { touch.a = touch.a - g_drawnOff; touch.b = touch.b - g_drawnOff; }
+  // The game decides it in its next step, with a function that asks its scripts and changes nothing but two marks in the blow
+  g_dies = deadly && npc != oCNpc::player && !npc->IsUnconscious();
+  if (g_dies && npc->IsHuman()) {
+    npc->OnDamage_Condition(d);
+    g_dies = !d.bIsUnconscious;
+    if (IsTest()) Log("TEST person: %s %s", zSTRING(npc->GetInstanceName()).ToChar(), g_dies ? "dies" : "falls down and lives");
+    static const bool always = IsTest() && GetEnvironmentVariableA("ZVISUALS_DIES", nullptr, 0) > 0;
+    if (always) g_dies = true;
+  }
   g_struck = {}; g_severed = false;
   const size_t lying = g_pieces.size();
   if (g_set.wounds > 0) Hurt(npc, wound, { p[0], p[1] + 40, p[2] }, share, -1, near_ ? &touch : nullptr, deadly);
@@ -2446,8 +2705,8 @@ int Wounds_Begin(zCVob* vob, const Place& place, float (*out)[4], bool* dry, flo
   cutOff();
   return count;
 }
-static void LidNames(const void* vob) { const auto it = g_bodies.find((oCNpc*)vob); if (it != g_bodies.end()) for (const Cut& c : it->second.cuts) if (c.key && !Post_Knows((const void*)(size_t)c.key)) Post_NameBody((const void*)(size_t)c.key, c.order); }
-void Wounds_Names(const void* vob) { LidNames(vob); for (const Piece& p : g_pieces) if (p.npc == vob && !Post_Knows((const void*)(size_t)p.key)) Post_NameBody((const void*)(size_t)p.key, p.order); }
+static void LidNames(const void* vob) { const auto it = g_bodies.find((oCNpc*)vob); if (it != g_bodies.end()) for (const Cut& c : it->second.cuts) if (c.key && !Post_Knows((const void*)(size_t)c.key)) Post_NameBody((const void*)(size_t)c.key, c.order, SkinAt(((oCNpc*)vob)->GetModel(), c.order)); }
+void Wounds_Names(const void* vob) { LidNames(vob); for (const Piece& p : g_pieces) if (p.npc == vob && !Post_Knows((const void*)(size_t)p.key)) Post_NameBody((const void*)(size_t)p.key, p.order, SkinAt(p.npc->GetModel(), p.order)); }
 // GD3D11 draws bodies from its own copy of their corners, so a limb that was cut off would stay there. But it asks for the bones each time: the bone of the
 // limb, and with it all that hangs on it, shrinks to a point inside of the stump while the world is drawn. Not to nothing, a normal needs a direction
 void Wounds_Unfold() { for (auto f = g_folded.rbegin(); f != g_folded.rend(); ++f) f->first->trafo = f->second; g_folded.clear(); }
@@ -2586,11 +2845,16 @@ void Wounds_Fold() {
       if (c.lid.empty() || !c.stays) continue;
       const Bone b = BoneOf(npc, model, c.stays);
       Lid l{ c.lidName, c.lid };
+      if (Post_Is11() && (size_t)c.lidName <= 0xFFFF) if (const zCTexture* const worn = SkinAt(model, c.order)) l.name = worn;
       for (PieceCorner& k : l.now) { const V3 at = Go(b, { k.at[0], k.at[1], k.at[2] }) + off, nn = Unit(Turn(b, { k.n[0], k.n[1], k.n[2] })); memcpy(k.at, &at, 12); memcpy(k.n, &nn, 12); }
       g_lids.push_back(std::move(l));
     }
-    if (Post_Is11()) for (const Cut& c : it->second.cuts) for (int i = 0; i < model->nodeList.GetNum(); i++) {
+    for (const Cut& c : it->second.cuts) for (int i = 0; i < model->nodeList.GetNum(); i++) {
       if (model->nodeList[i] != c.node) continue;
+      // with Direct3D 9 the skin is gone already. A head, or what a hand holds, still hangs there
+      bool hangs = Post_Is11();
+      for (int k = 0; k < model->nodeList.GetNum() && !hangs; k++) hangs = model->nodeList[k]->nodeVisual && Under(model->nodeList[k], c.node);
+      if (!hangs) continue;
       zMAT4& m = c.node->trafo;
       // the place is known from the bone that carries it, and is wanted from the one before the limb
       V3 to = c.hollow;
@@ -2613,7 +2877,7 @@ void Wounds_End() {
   g_undo.clear();
   // now the pictures of this body are known
   if (g_drawn) LidNames(g_drawn);
-  if (g_drawn) for (const Piece& p : g_pieces) if (p.npc == g_drawn) { if (!Post_Knows((const void*)(size_t)p.key)) Post_NameBody((const void*)(size_t)p.key, p.order); }
+  if (g_drawn) for (const Piece& p : g_pieces) if (p.npc == g_drawn) { if (!Post_Knows((const void*)(size_t)p.key)) Post_NameBody((const void*)(size_t)p.key, p.order, SkinAt(p.npc->GetModel(), p.order)); }
   g_drawn = nullptr;
 }
 
@@ -2680,7 +2944,6 @@ static bool UnpackBody(oCNpc* npc, zCModel* model, const std::string& data) {
   auto mesh = [&](int i) { return i >= 0 && i < (int)meshes.size() ? model->meshSoftSkinList[i] : nullptr; };
   auto bones = [&](std::vector<std::pair<zCModelNodeInst*, zMAT4>>& to) { for (const SavedBone& s : from.All<SavedBone>()) if (zCModelNodeInst* n = node(s.node)) { zMAT4 m; memcpy(&m, s.m, sizeof(s.m)); to.push_back({ n, m }); } };
   // the picture that the part with this number wears
-  auto skin = [&](int order) -> zCTexture* { int at = 0; for (int i = 0; i < model->meshSoftSkinList.GetNum(); i++) if (zCMeshSoftSkin* m = model->meshSoftSkinList[i]) for (int s = 0; s < m->numSubMeshes; s++) if (at++ == order) return SkinOf(model, m->subMeshList[s].material); return nullptr; };
   Body body;
   body.model = model; body.instance = npc->GetInstance();
   body.dry = from.Get<bool>(); body.person = from.Get<float>(); body.life = from.Get<int>();
@@ -2711,7 +2974,7 @@ static bool UnpackBody(oCNpc* npc, zCModel* model, const std::string& data) {
     for (const SavedLoose& l : from.All<SavedLoose>()) if (zCMeshSoftSkin* m = mesh(l.mesh)) c.loose.push_back({ m, l.offset, l.at });
     for (const SavedCorner& k : from.All<SavedCorner>()) if (zCMeshSoftSkin* m = mesh(k.mesh)) c.corners.push_back({ m, k.offset, k.count });
     c.key = ++g_keys % 60000 + 1;
-    zCTexture* const worn = Post_Is11() ? skin(c.order) : nullptr;
+    zCTexture* const worn = Post_Is11() ? SkinAt(model, c.order) : nullptr;
     c.lidName = worn ? (const void*)worn : (const void*)(size_t)c.key;
     if (c.node) body.cuts.push_back(std::move(c));
   }
@@ -2720,7 +2983,7 @@ static bool UnpackBody(oCNpc* npc, zCModel* model, const std::string& data) {
   for (unsigned i = 0; i < count && from.good; i++) {
     const SavedPiece s = from.Get<SavedPiece>();
     Piece p{};
-    p.npc = npc; p.order = s.order; p.key = ++g_keys % 60000 + 1; p.skin = skin(s.order); p.corners = from.All<PieceCorner>();
+    p.npc = npc; p.order = s.order; p.key = ++g_keys % 60000 + 1; p.skin = SkinAt(model, s.order); p.corners = from.All<PieceCorner>();
     p.low = s.low; p.tip = s.tip; p.home = s.home; p.at = s.at; p.v = s.v; p.axis = s.axis; p.round = s.round; p.far_ = s.far_; p.spin = s.spin; p.angle = s.angle; p.thick = s.thick; p.rests = s.rests != 0; p.born = BornOf(s.age); p.told = 9;
     pieces.push_back(std::move(p));
   }

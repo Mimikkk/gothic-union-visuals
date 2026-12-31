@@ -1,5 +1,5 @@
 #pragma once
-#define ZV_VERSION "0.13.1"
+#define ZV_VERSION "0.14.0"
 #include "Engine.h"
 // The world as plain triangles, for things that the renderer of the game cannot do: shadows and grass. Scene.cpp reads the game,
 // Shadow.cpp draws, and neither knows the headers of the other
@@ -73,7 +73,10 @@ namespace ENGINE {
   // the name of a picture of the game (zCTexture)
   std::string Game_PictureName(const void* picture);
   // Post.cpp: from now on Post_TextureOf(name) is the picture with this number of the body that was drawn last
-  void Post_NameBody(const void* name, int order);
+  void Post_NameBody(const void* name, int order, const void* picture = nullptr);
+  // Plugin.cpp: the surface that the game draws with now (not with GD3D11), and whether it belongs to this picture
+  const void* Scene_SurfaceNow();
+  bool Scene_IsOf(const void* picture, const void* surface);
   bool Post_Knows(const void* name);
   // for tests: a place with much of one kind of soil (the number-th best square)
   bool Scene_BestPlace(int kind, int number, float at[3]);

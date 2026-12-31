@@ -474,8 +474,17 @@ static bool PlantShader(DWORD fvf, bool leaf) {
 static bool g_body = false;
 static void BindNoise();
 // the pictures of the body that is drawn now, in their order
-static std::vector<IDirect3DTexture9*> g_bodySeen;
-void Post_NameBody(const void* name, int order) { if (!g_bodySeen.empty()) g_pictures[name] = g_bodySeen[std::min<size_t>(order, g_bodySeen.size() - 1)]; }
+// what was drawn of this body so far, and which surface of the game that was
+static std::vector<std::pair<IDirect3DTexture9*, const void*>> g_bodySeen;
+void Post_NameBody(const void* name, int order, const void* picture) {
+  if (g_bodySeen.empty()) return;
+  // people are drawn with their head and their weapons, in any order. So the picture is found by its surface, and only without one by its number
+  if (picture && !g_is11) for (const auto& s : g_bodySeen) if (s.second && Scene_IsOf(picture, s.second)) { g_pictures[name] = s.first; return; }
+  static int told = 0;
+  if (picture && !g_is11 && told++ < 5) Log("the picture %d of a body was not among the %d that were drawn", order, (int)g_bodySeen.size());
+  if (order >= 1000) return; // a head with the picture of a sword would be worse than one that waits
+  g_pictures[name] = g_bodySeen[std::min<size_t>(order, g_bodySeen.size() - 1)].first;
+}
 bool Post_Knows(const void* name) { return g_pictures.count(name) != 0; }
 // Ice and stains of blood as the painters of the game have made them. Not every game has all of them. mean: how light it is
 static IDirect3DTexture9* g_iceMap = nullptr, * g_stainMap = nullptr, * g_furMap = nullptr, * g_featherMap = nullptr;
@@ -677,7 +686,7 @@ static bool ReliefOn() {
     Heights& h = g_heights[texture];
     if (!h.source) { texture->AddRef(); h.source = texture; }
     if (g_pictureNow) g_pictures[g_pictureNow] = texture;
-    if (g_body && g_bodySeen.size() < 16) g_bodySeen.push_back(texture);
+    if (g_body && g_bodySeen.size() < 16) g_bodySeen.push_back({ texture, g_is11 ? nullptr : Scene_SurfaceNow() });
     if (!h.texture || h.width != d.Width || h.height != d.Height || h.format != d.Format) {
       if (!h.useless && g_asked.size() < 64) {
         bool waits = false;
@@ -811,7 +820,7 @@ bool Post_Material11(const void* picture, IDirect3DTexture9* texture, bool cut, 
   if (!h.source) { texture->AddRef(); h.source = texture; }
   h.seen = g_picture;
   if (picture) g_pictures[picture] = texture;
-  if (body && g_bodySeen.size() < 16) g_bodySeen.push_back(texture);
+  if (body && g_bodySeen.size() < 16) g_bodySeen.push_back({ texture, g_is11 ? nullptr : Scene_SurfaceNow() });
   if (!h.texture) {
     if (!h.useless && g_asked.size() < 64 && std::find(g_asked.begin(), g_asked.end(), texture) == g_asked.end()) { texture->AddRef(); g_asked.push_back(texture); }
     return false;

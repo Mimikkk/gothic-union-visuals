@@ -95,6 +95,8 @@ namespace ENGINE {
   void Wounds_Unfold();
   // GD3D11: this body has been drawn, its pictures are known
   void Wounds_Names(const void* vob);
+  // for tests: which limb of a person the next blow takes
+  void Wounds_TestLimb(const char* name);
   // i-th one who is drawn a little beside its place
   void Wounds_Moved(bool on);
   bool Wounds_Apart(int i, const void*& who, float off[3], float& turn);

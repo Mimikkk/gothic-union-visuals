@@ -9,13 +9,15 @@ Light, weather, water and plants for *Gothic I*, *Gothic II: Night of the Raven*
 - Clouds, sea waves, waterfalls, puddles after rain
 - Grass, ferns, leaves, trees that move in the wind. You set how far away grass is drawn
 - Stone, walls and ground with depth
-- Wounds where a weapon hits: cuts, holes, burns and frost
+- Wounds where a weapon hits: cuts, holes, burns and frost. The last blow of a blade can take off a limb: of animals, and of people who die in a fight. Whoever is only knocked down keeps all of them
 - Fights that leave traces: bloody, burnt and frozen grass, blood on stone, torn ground, burning meadows
 - Blows with weight: the blade stops in the body. If you want, swords lock in a parry and steel throws sparks
 - Small animals that live where they belong and flee from you
 - Gothic I: the whole map can be seen, and the magic barrier stays in the sky
 
 **F7** opens the settings, with a slider for each effect and one for the hour of the day, and buttons for the weather. **F8** switches everything off and on.
+
+At the top of the panel you choose a preset: *Everything*, *Only grass* or *Default*. *Write into a file* makes one of your own settings, in `System\zVisuals-presets`. Give that file to somebody else, or put one that you got into this folder, and it is in the list.
 
 ![A bridge, without and with the plugin](docs/bridge.jpg)
 
@@ -40,7 +42,7 @@ These stay with GD3D11, which has its own: shadows, light of the sun and of lamp
 
 These are missing: waterfalls, shadows of fires, rocks and people with a finer shape (wounds are painted on, but do not dent the body), `SmoothOverTime` and `RenderScale`.
 
-Tested with the GD3D11 of the Steam Workshop on an AMD card.
+Tested with the GD3D11 of the Steam Workshop on an AMD card (RX 7900 XTX) and, by Zdanc32, on an NVIDIA card (RTX 4070).
 
 ## Good to know
 
@@ -51,6 +53,13 @@ Tested with the GD3D11 of the Steam Workshop on an AMD card.
 - "Device Removed" with GD3D11? `System\zVisuals-hang.txt` says what the graphics card was doing. Do the same once more: the second start is slower and finds the exact place. Then open an issue with that file.
 
 [All settings](docs/SETTINGS.md)
+
+## Credits
+
+- [Mimikkk](https://github.com/Mimikkk): author
+- [Zdanc32](https://github.com/Zdanc32): found out why NVIDIA cards stopped with GD3D11 and fixed it, `DriverThreads` for NVIDIA, the fix for saves with a cut limb
+
+[All contributors](https://github.com/Mimikkk/gothic-union-visuals/graphs/contributors)
 
 ## Build
 

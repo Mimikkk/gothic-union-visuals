@@ -840,6 +840,55 @@ static void KeepCamera(zMAT4& m) {
   if (f == 380) sprintf_s(g_sheetName, "zVisuals-t%da.bmp", load);
   if (f == 680) sprintf_s(g_sheetName, "zVisuals-t%db.bmp", load);
 }
+// ZVISUALS_WOUND=28: five people in a row, and each loses another limb. ZVISUALS_PREY: who they are, one or several with + in between. ZVISUALS_DIES=1: also those who would
+// only fall down. Pictures: zVisuals-p<load><n>.bmp. A test that saves and loads sees them again
+static void PeopleCamera(zMAT4& m) {
+  static int load = -1, f = 0;
+  static zVEC3 base(0, 0, 0), a(0, 0, 0), side(0, 0, 0);
+  static oCNpc* all[5] = {};
+  static const char* const limbs[5] = { "R UPPERARM", "HEAD", "L THIGH", "L FOREARM", "R CALF" };
+  oCNpc* const hero = oCNpc::player;
+  if (load != Traces_Loads()) { load = Traces_Loads(); f = 0; }
+  f++;
+  if (load == 1 && f == 60) { base = hero->GetPositionWorld(); a = hero->GetAtVectorWorld(); side = hero->GetRightVectorWorld(); }
+  if (base[0] == 0 && base[2] == 0) return;
+  if (load == 1 && f == 70) {
+    char names[300] = "BDT_1013_BANDIT_L";
+    GetEnvironmentVariableA("ZVISUALS_PREY", names, sizeof(names));
+    std::vector<std::string> who;
+    for (char* t = strtok(names, "+"); t; t = strtok(nullptr, "+")) who.push_back(t);
+    for (int k = 0; k < 5; k++) {
+      const std::string& n = who[k % who.size()];
+      const int index = parser->GetIndex(zSTRING(n.c_str()));
+      const zVEC3 at = base + a * 330.0f + side * ((k - 2) * 135.0f);
+      all[k] = index >= 0 ? ogame->GetSpawnManager()->SummonNpc(index, at, 100) : nullptr;
+      if (!all[k]) Log("TEST people: %s is NOT there (%d)", n.c_str(), index);
+    }
+    if (!hero->GetWeapon()) for (const char* w : { "ITMW_1H_SWORD_03", "ITMW_1H_SWORD_01", "ITMW_1H_SLD_SWORD", "ITMW_1H_MIL_SWORD", "ITMW_1H_VLK_SWORD" }) if (const int i = parser->GetIndex(zSTRING(w)); i >= 0) { hero->PutInSlot(zSTRING("ZS_RIGHTHAND"), zfactory->CreateItem(i), 1); break; }
+    hero->SetWeaponMode(3);
+  }
+  static const int near_ = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_NEAR", v, sizeof(v)) > 0 ? atoi(v) : -1; }();
+  static const bool dies = GetEnvironmentVariableA("ZVISUALS_DIES", nullptr, 0) > 0;
+  if (load == 1 && f > 70 && f < 200) for (oCNpc* n : all) if (n && n->attribute[0] > 1) { n->state.EndCurrentState(); if (n->GetEM(0)) n->GetEM(0)->KillMessages(); n->SetHeadingAtWorld(a * -1.0f); }
+  static const bool still = GetEnvironmentVariableA("ZVISUALS_STILL", nullptr, 0) > 0;
+  if (load == 1) for (int k = 0; k < 5; k++) if (f == 160 + (still ? 0 : k * 6) && all[k]) {
+    oCNpc* const n = all[k];
+    n->attribute[0] = n->attribute[1] = 60;
+    Wounds_TestLimb(limbs[k]);
+    ((zCVob*)n)->OnDamage(hero, hero, 900.0f, oEDamageType_Edge, n->GetPositionWorld());
+    Wounds_TestLimb(nullptr);
+    Log("TEST people: %d without %s: life %d, %s", k, limbs[k], n->attribute[0], n->IsDead() ? "dead" : n->IsUnconscious() ? "on the ground, alive" : "alive");
+    if (dies && !n->IsDead()) { n->attribute[0] = 0; n->DoDie(hero); }
+  }
+  // the hero is not in the picture
+  if (f > 200) { zVEC3 off = base - a * 250.0f; hero->ResetPos(off); }
+  zVEC3 eye = base + a * 35.0f; eye[1] += f < 200 ? 75 : 110;
+  if (near_ >= 0) { eye = eye + side * ((near_ - 2) * 135.0f) + a * 170.0f; eye[1] += f < 200 ? 10 : 20; }
+  const float s = f < 200 ? 0.25f : 0.45f, c = sqrtf(1 - s * s), look[3] = { a[0] * c, -s, a[2] * c }, up[3] = { a[0] * s, c, a[2] * s };
+  for (int i = 0; i < 3; i++) { m[i][0] = side[i]; m[i][1] = up[i]; m[i][2] = look[i]; m[i][3] = eye[i]; }
+  const int kAt[6] = { still ? 159 : 150, still ? 163 : 166, 175, 196, 250, 390 };
+  for (int i = 0; i < 6; i++) if (f == kAt[i] + (load > 1 ? 1 : 0)) sprintf_s(g_sheetName, "zVisuals-p%d%d.bmp", load, i);
+}
 static void WoundCamera(zMAT4& m) {
   if (SheetCamera(m)) return;
   static oCNpc* who = nullptr;
@@ -848,6 +897,7 @@ static void WoundCamera(zMAT4& m) {
   oCNpc* hero = oCNpc::player;
   if (WoundTest() < 0 || !hero || !hero->homeWorld) return;
   if (WoundTest() == 27) { KeepCamera(m); return; }
+  if (WoundTest() == 28) { PeopleCamera(m); return; }
   if (g_testFrame == 30) {
     char name[64] = "SCAVENGER";
     GetEnvironmentVariableA("ZVISUALS_WHO", name, sizeof(name));
@@ -1762,6 +1812,13 @@ bool Post11_MadeOf(const void* picture, bool body, float* relief) {
   relief[0] = (world ? (kind == kBark ? 0.9f : 1.9f) : kind == kBark ? 0.5f : 1.0f) * g_set.relief;
   relief[2] = (world ? 0.5f : 1.0f) * g_set.gloss;
   return true;
+}
+const void* Scene_SurfaceNow() { return zrenderer ? ((zCRnd_D3D*)zrenderer)->xd3d_pd3dtexture[0] : nullptr; }
+bool Scene_IsOf(const void* picture, const void* surface) {
+  if (!picture || !surface) return false;
+  const zCTex_D3D* const t = (const zCTex_D3D*)picture;
+  for (const auto* s : t->xtex_pddtex) if (s == surface) return true;
+  return false;
 }
 // GD3D11 draws people itself. It lets the engine move what a model carries just before that
 void __fastcall ModelNext_h(zCModel*, void*);
