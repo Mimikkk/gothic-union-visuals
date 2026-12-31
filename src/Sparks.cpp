@@ -142,7 +142,8 @@ void Glow_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPi
     device->SetVertexShaderConstantF(33, place.world[0], 8);
     const float set[4] = { pass == 0 ? 1.0f : 0.0f, (float)fmod(Marks_Time(), 500.0), 2.0f / height, 1.0f / height };
     device->SetVertexShaderConstantF(98, set, 1);
-    device->SetPixelShaderConstantF(98, set, 1);
+    const float seen[4] = { set[0], set[1], 1.0f / width, 1.0f / height };
+    device->SetPixelShaderConstantF(98, seen, 1);
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
     device->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
     device->SetRenderState(D3DRS_SRCBLEND, pass == 0 ? D3DBLEND_DESTCOLOR : D3DBLEND_ONE);

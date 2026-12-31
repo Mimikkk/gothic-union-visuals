@@ -3591,13 +3591,14 @@ void VS_Glow(float2 k : POSITION, float4 at : TEXCOORD0, float4 along : TEXCOORD
   o = mid.z < 8 ? float4(0, 0, -2, 1) : float4(p.x / View.z, p.y / View.w, p.z * 0.5, p.z);
 }
 float4 PS_Glow(float4 t : TEXCOORD0, float4 color : TEXCOORD1, float4 mid : TEXCOORD2, float2 at : VPOS) : COLOR {
-  float2 s = (at + HALF) * GlowSet.w * float2(View.w / View.z, 1);
+  // zw: the size of a pixel. Not from the angle of view: in Archolos that is wider than the picture
+  float2 s = (at + HALF) * GlowSet.zw;
   float d = Raw(s), z = Sky(d) ? 1e5 : Far(d);
   [branch] if (GlowSet.x > 0.5) {
     float3 v = Place(s, z) - mid.xyz;
     float near = saturate(1 - length(v) / mid.w);
     // what faces the light gets most of it, ground that it only grazes gets little
-    float3 here = Place(s, z), a = Place(s + float2(GlowSet.w * View.w / View.z, 0), Far(Raw(s + float2(GlowSet.w * View.w / View.z, 0)))) - here, b = Place(s + float2(0, GlowSet.w), Far(Raw(s + float2(0, GlowSet.w)))) - here, n = normalize(cross(a, b) + float3(0, 0, 0.0001));
+    float3 here = Place(s, z), a = Place(s + float2(GlowSet.z, 0), Far(Raw(s + float2(GlowSet.z, 0)))) - here, b = Place(s + float2(0, GlowSet.w), Far(Raw(s + float2(0, GlowSet.w)))) - here, n = normalize(cross(a, b) + float3(0, 0, 0.0001));
     if (dot(n, here) > 0) n = -n;
     float faces = 0.30 + 1.25 * saturate(dot(n, -normalize(v + 0.001)));
     return float4(color.rgb * min(near * sqrt(near) * faces * 1.35, 0.95), 0);
