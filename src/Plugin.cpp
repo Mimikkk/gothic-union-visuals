@@ -841,7 +841,7 @@ static void KeepCamera(zMAT4& m) {
   if (f == 680) sprintf_s(g_sheetName, "zVisuals-t%db.bmp", load);
 }
 // ZVISUALS_WOUND=28: five people in a row, and each loses another limb. ZVISUALS_PREY: who they are, one or several with + in between. ZVISUALS_DIES=1: also those who would
-// only fall down. Pictures: zVisuals-p<load><n>.bmp. A test that saves and loads sees them again
+// only fall down. ZVISUALS_HURT=1: everybody has all the wounds that fit before the limb goes. Pictures: zVisuals-p<load><n>.bmp. A test that saves and loads sees them again
 static void PeopleCamera(zMAT4& m) {
   static int load = -1, f = 0;
   static zVEC3 base(0, 0, 0), a(0, 0, 0), side(0, 0, 0);
@@ -874,6 +874,8 @@ static void PeopleCamera(zMAT4& m) {
   if (load == 1) for (int k = 0; k < 5; k++) if (f == 160 + (still ? 0 : k * 6) && all[k]) {
     oCNpc* const n = all[k];
     n->attribute[0] = n->attribute[1] = 60;
+    static const bool hurt = GetEnvironmentVariableA("ZVISUALS_HURT", nullptr, 0) > 0;
+    if (hurt) for (int i = 0; i < 24; i++) { const zVEC3 p = n->GetPositionWorld() + a * (i & 1 ? 200.0f : -200.0f); const float from[3] = { p[0], p[1] + 40, p[2] }; Wounds_Test(n, i % 7, from, 0.30f + 0.06f * (i * 5 % 11), 0.30f); }
     Wounds_TestLimb(limbs[k]);
     ((zCVob*)n)->OnDamage(hero, hero, 900.0f, oEDamageType_Edge, n->GetPositionWorld());
     Wounds_TestLimb(nullptr);
