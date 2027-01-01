@@ -47,12 +47,15 @@ static float R(float a, float b) { return a + (b - a) * LifeChance(); }
 static bool LifeTest() { static const bool t = GetEnvironmentVariableA("ZVISUALS_TEST", nullptr, 0) > 0; return t; }
 
 // ---------------------------------------------------------------- the land around
-struct Ground { P3 at, n; int land; float light, level; P3 toWater; bool grassy, inside; double time; };
+struct Ground { P3 at, n; int land; float light, level; P3 toWater; bool grassy, inside; double time; bool sky; };
 static std::vector<Ground> g_land, g_edges;
 static size_t g_landNext = 0;
 static float g_share[LAND_WATER + 1] = {};
 static unsigned g_lifeWorld = 0;
 static bool Down(P3 from, float deep, SceneHit& h, bool water = true, bool things = false) { const float way[3] = { 0, -deep, 0 }; return Scene_Trace(&from.x, way, h, water, things); }
+static bool Blocked(P3 from, P3 to) { const P3 way = to - from; SceneHit h; return Scene_Trace(&from.x, &way.x, h); }
+// no roof and no rock above it
+static bool UnderSky(P3 at) { return !Blocked(at + P3{ 0, 25, 0 }, at + P3{ 0, 4000, 0 }); }
 static P3 g_eye, g_ahead;
 // how fast the player goes on, and where he will be when an animal has come to its place
 static P3 g_going, g_soon;
@@ -68,7 +71,7 @@ static void LookAround(P3 eye, float open) {
   const P3 from{ eye.x + cosf(a) * r, eye.y + (open > 0.5f ? 1500.0f : 90.0f), eye.z + sinf(a) * r };
   SceneHit h;
   if (!Down(from, open > 0.5f ? 4200.0f : 900.0f, h) || h.land == LAND_NONE || h.n[1] < 0.5f) return;
-  Ground g{ { h.at[0], h.at[1], h.at[2] }, { h.n[0], h.n[1], h.n[2] }, h.land, h.light, -1e6f, {}, h.grassy, h.inside, now };
+  Ground g{ { h.at[0], h.at[1], h.at[2] }, { h.n[0], h.n[1], h.n[2] }, h.land, h.light, -1e6f, {}, h.grassy, h.inside, now, !h.inside && UnderSky({ h.at[0], h.at[1], h.at[2] }) };
   if (h.land == LAND_WATER) {
     g.level = h.at[1];
     // from the water towards some side: is there a shore?
@@ -80,7 +83,7 @@ static void LookAround(P3 eye, float open) {
       if (s.land == LAND_WATER) continue;
       if (s.at[1] > g.level + 45 || s.n[1] < 0.7f || s.inside) break;
       if (g_edges.size() > 40) g_edges.erase(g_edges.begin());
-      g_edges.push_back({ { s.at[0], s.at[1], s.at[2] }, { s.n[0], s.n[1], s.n[2] }, s.land, s.light, g.level, way * -1, s.grassy, false, now });
+      g_edges.push_back({ { s.at[0], s.at[1], s.at[2] }, { s.n[0], s.n[1], s.n[2] }, s.land, s.light, g.level, way * -1, s.grassy, false, now, UnderSky({ s.at[0], s.at[1], s.at[2] }) });
       break;
     }
   }
@@ -172,12 +175,13 @@ static Beast& Born(int kind, P3 at, const Ground* on) {
 }
 // bare: rather not in grass that is higher than the animal. Most of them are put where the player looks, the first tries ask for that
 static bool SoonInView(P3 at) { return DotP(UnitP(at - g_soon), g_ahead) > 0.62f; }
-static const Ground* Pick(const std::vector<Ground>& from, unsigned lands, float nearest, float farthest, bool bare = false) {
+// sky: only in the open, not under a roof
+static const Ground* Pick(const std::vector<Ground>& from, unsigned lands, float nearest, float farthest, bool bare = false, bool sky = false) {
   const bool seen = LifeChance() < 0.8f;
   int looks = 0;
   for (int i = 0; i < 70 && !from.empty(); i++) {
     const Ground& g = from[(size_t)(LifeChance() * 0.9999f * from.size())];
-    if (!(lands & 1u << g.land) || g.inside && !(lands & 1u << LAND_HOUSE)) continue;
+    if (!(lands & 1u << g.land) || g.inside && !(lands & 1u << LAND_HOUSE) || sky && !g.sky) continue;
     const float d = LongP(g.at - g_soon);
     if (d < nearest || d > farthest || (d < nearest * 1.25f && InView(g.at))) continue;
     // if there is no bare place in sight: rather in sight than bare
@@ -190,7 +194,7 @@ static const Ground* Pick(const std::vector<Ground>& from, unsigned lands, float
 }
 // a place for one bird of a flock: beside the others, and rather not in high grass
 static bool Perch(P3 mid, float wide, SceneHit& h) {
-  for (int i = 0; i < 4; i++) if (Down(mid + P3{ R(-wide, wide), 200, R(-wide, wide) }, 500, h) && h.land != LAND_WATER && h.n[1] > 0.6f && (i == 3 || !h.grassy)) return true;
+  for (int i = 0; i < 4; i++) if (Down(mid + P3{ R(-wide, wide), 200, R(-wide, wide) }, 500, h) && h.land != LAND_WATER && h.n[1] > 0.6f && (i == 3 || !h.grassy) && !h.inside && UnderSky({ h.at[0], h.at[1], h.at[2] })) return true;
   return false;
 }
 static void SpawnOne(const Lamps& lamps, const Place& place) {
@@ -232,7 +236,7 @@ static void SpawnOne(const Lamps& lamps, const Place& place) {
     const int count = Scene_Dead(&g_eye.x, dead, 4);
     for (int i = 0; i < count; i++) {
       const P3 at{ dead[i][0], dead[i][1], dead[i][2] };
-      if (LifeChance() > 0.05f / kTries) continue;
+      if (LifeChance() > 0.05f / kTries || !UnderSky(at)) continue;
       const float a = R(0, 6.28f);
       Beast& b = Born(RAVEN, at + P3{ cosf(a) * 2600, 1300, sinf(a) * 2600 }, nullptr);
       b.home = at; b.state = CIRCLE; b.until = R(9, 22); b.phase = a; b.wings = 1; b.group = groups++;
@@ -252,7 +256,7 @@ static void SpawnOne(const Lamps& lamps, const Place& place) {
   if (kind == HOPPER || have[kind] >= g_wanted_[kind]) return;
   switch (kind) {
     case BUTTERFLY_: case BEE: {
-      const Ground* g = Pick(g_land, kGreen, 260, 1300);
+      const Ground* g = Pick(g_land, kGreen, 260, 1300, false, true);
       if (!g) return;
       Beast& b = Born(kind, g->at + P3{ 0, R(50, 130), 0 }, g);
       // 0 cabbage white, 1 brimstone, 2 peacock, 3 common blue, 4 swallowtail, 5 marbled white, 6 speckled wood
@@ -261,7 +265,7 @@ static void SpawnOne(const Lamps& lamps, const Place& place) {
       b.until = 0;
       return;
     }
-    case MIDGES: { const Ground* g = Pick(g_edges.empty() ? g_land : g_edges, ~0u, 300, 1900); if (g) { Beast& b = Born(kind, g->at + P3{ 0, R(110, 210), 0 }, g); b.until = R(20, 50); } return; }
+    case MIDGES: { const Ground* g = Pick(g_edges.empty() ? g_land : g_edges, ~0u, 300, 1900, false, true); if (g) { Beast& b = Born(kind, g->at + P3{ 0, R(110, 210), 0 }, g); b.until = R(20, 50); } return; }
     case STRIDER: { const Ground* e = Pick(g_edges, ~0u, 200, 1500); if (!e) return; const P3 at{ e->at.x + e->toWater.x * R(60, 190), e->level + 0.6f, e->at.z + e->toWater.z * R(60, 190) }; SceneHit h; if (Down(at + P3{ 0, 40, 0 }, 80, h) && h.land == LAND_WATER) { Beast& b = Born(kind, at, e); b.up = { 0, 1, 0 }; b.ground = e->level; } return; }
     case FROG: { const Ground* e = Pick(g_edges, ~(1u << LAND_SNOW), 330, 1100, true); if (!e) return; Beast& b = Born(kind, e->at, e); b.goal = e->toWater; b.home.y = e->level; b.want = b.turn = atan2f(e->toWater.x, e->toWater.z) + R(-0.9f, 0.9f); b.until = R(4, 16); return; }
     case CRAB: { const Ground* g = Pick(LifeChance() < 0.6f && !g_edges.empty() ? g_edges : g_land, 1u << LAND_SAND, 380, 1500); if (g && g->at.y < Scene_Sea() + 260) Born(kind, g->at, g); return; }
@@ -292,25 +296,30 @@ static void SpawnOne(const Lamps& lamps, const Place& place) {
     case SPIDER: { const Ground* g = Pick(g_land, 1u << LAND_ROCK | 1u << LAND_EARTH, 260, 1300); if (g) Born(kind, g->at, g); return; }
     case SONGBIRD: case GULL: case PIGEON: {
       g_soon = g_eye + g_going * 3.5f;
-      const Ground* g = Pick(g_land, kind == GULL ? 1u << LAND_SAND : kind == PIGEON ? 1u << LAND_HOUSE | 1u << LAND_EARTH | 1u << LAND_WOOD : kSoil | 1u << LAND_HOUSE, kind == GULL ? 700.0f : 420.0f, kind == GULL ? 2000.0f : 1200.0f, true);
+      const Ground* g = Pick(g_land, kind == GULL ? 1u << LAND_SAND : kind == PIGEON ? 1u << LAND_HOUSE | 1u << LAND_EARTH | 1u << LAND_WOOD : kSoil | 1u << LAND_HOUSE, kind == GULL ? 700.0f : 420.0f, kind == GULL ? 2000.0f : 1200.0f, true, true);
       const bool high = kind == GULL && (!g || LifeChance() < 0.35f);
       if ((!g && !high) || (g && !high && g->n.y < 0.8f)) return;
       // a small flock comes from somewhere and lands
       const int count = high ? 1 : kind == SONGBIRD ? 2 + (int)(LifeChance() * 4) : 1 + (int)(LifeChance() * 4), group = groups++;
       // from the front or from a side, where one sees them come
-      const float a = atan2f(g_ahead.z, g_ahead.x) + R(-1.5f, 1.5f);
+      float a = 0;
+      bool way = false;
+      for (int i = 0; i < 6 && !way; i++) { a = atan2f(g_ahead.z, g_ahead.x) + R(-1.5f, 1.5f); way = high || !Blocked(g->at + P3{ 0, 25, 0 }, g->at + P3{ cosf(a) * 2500, 950, sinf(a) * 2500 }); }
+      // every way down goes through a wall or a roof
+      if (!way) return;
       // sparrow, robin, tit, snow bunting
       const int look = g && g->land == LAND_SNOW ? 6 : g && g->land == LAND_FOREST ? 1 + (int)(LifeChance() * 1.99f) : LifeChance() < 0.75f ? 0 : 2;
       for (int i = 0; i < (look == 1 ? 1 : count); i++) {
-        const P3 on = high ? g_eye + P3{ R(-900, 900), 0, R(-900, 900) } : g->at + P3{ R(-110, 110), 0, R(-110, 110) };
+        SceneHit h;
+        if (!high && !Perch(g->at, 110, h)) continue;
+        const P3 on = high ? g_eye + P3{ R(-900, 900), 0, R(-900, 900) } : P3{ h.at[0], h.at[1], h.at[2] };
         Beast& b = Born(kind, on + P3{ cosf(a) * 2500 + R(-150, 150), R(700, 1200), sinf(a) * 2500 + R(-150, 150) }, g);
         b.group = group; b.look = look; b.wings = 1; b.home = b.goal = on; b.state = high ? CIRCLE : LANDING; b.until = high ? 1e6f : R(0, 1); b.phase = a;
-        SceneHit h;
-        if (!high && Perch(g->at, 110, h)) { b.goal = b.home = { h.at[0], h.at[1], h.at[2] }; b.up = { h.n[0], h.n[1], h.n[2] }; b.light = h.light; }
+        if (!high) { b.up = { h.n[0], h.n[1], h.n[2] }; b.light = h.light; }
       }
       return;
     }
-    case BAT: { const float a = R(0, 6.28f), high = g_open > 0.5f ? R(350, 700) : R(30, 160); Beast& b = Born(kind, g_eye + P3{ cosf(a) * 1300, high, sinf(a) * 1300 }, nullptr); b.state = FLY; b.light = g_open > 0.5f ? 1.0f : 0.25f; b.home.y = high; return; }
+    case BAT: { const float a = R(0, 6.28f), high = g_open > 0.5f ? R(350, 700) : R(30, 160); if (g_open > 0.5f && Blocked(g_eye, g_eye + P3{ cosf(a) * 1300, high, sinf(a) * 1300 })) return; Beast& b = Born(kind, g_eye + P3{ cosf(a) * 1300, high, sinf(a) * 1300 }, nullptr); b.state = FLY; b.light = g_open > 0.5f ? 1.0f : 0.25f; b.home.y = high; return; }
   }
 }
 static void Spawn(const Lamps& lamps, const Place& place) {
@@ -402,10 +411,17 @@ static void Follow(Beast& b) {
   for (int i = 0; i < 20 && !g_land.empty(); i++) {
     const Ground& g = g_land[(size_t)(LifeChance() * 0.9999f * g_land.size())];
     const float d = LongP(g.at - g_eye);
-    if (!(kGreen & 1u << g.land) || g.inside || d < 300 || d > 1200 || fabsf(g.at.y - b.ground) > 350) continue;
+    if (!(kGreen & 1u << g.land) || !g.sky || d < 300 || d > 1200 || fabsf(g.at.y - b.ground) > 350) continue;
     b.home = g.at; b.ground = g.at.y;
     return;
   }
+}
+// towards it, as far as nothing is in the way. Not under a roof: rather back to where it was born
+static P3 Free(const Beast& b, P3 to) {
+  if (!UnderSky(to)) to = b.home + P3{ 0, 120, 0 };
+  const P3 way = to - b.at;
+  SceneHit h;
+  return Scene_Trace(&b.at.x, &way.x, h) ? b.at + UnitP(way) * std::max(LongP(P3{ h.at[0], h.at[1], h.at[2] } - b.at) - 40, 0.0f) : to;
 }
 static void Butterfly_(Beast& b, float dt) {
   P3 away;
@@ -413,8 +429,8 @@ static void Butterfly_(Beast& b, float dt) {
   b.until -= dt;
   if (b.kind == BEE) {
     // from flower to flower: a straight way, then it hangs in the air
-    if (danger > 1.2f && b.state != FLEE) { b.state = FLEE; b.goal = b.at + away * 420.0f + P3{ 0, 90, 0 }; b.until = 1.5f; }
-    if (b.until <= 0) { b.state = b.state == GO || b.state == FLEE ? REST : GO; b.until = b.state == GO ? 2.4f : R(0.7f, 2.5f); if (b.state == GO) Follow(b); if (b.state == GO) b.goal = { b.home.x + R(-420, 420), b.ground + R(50, 110), b.home.z + R(-420, 420) }; }
+    if (danger > 1.2f && b.state != FLEE) { b.state = FLEE; b.goal = Free(b, b.at + away * 420.0f + P3{ 0, 90, 0 }); b.until = 1.5f; }
+    if (b.until <= 0) { b.state = b.state == GO || b.state == FLEE ? REST : GO; b.until = b.state == GO ? 2.4f : R(0.7f, 2.5f); if (b.state == GO) Follow(b); if (b.state == GO) b.goal = Free(b, { b.home.x + R(-420, 420), b.ground + R(50, 110), b.home.z + R(-420, 420) }); }
     const P3 to = b.goal - b.at, want = to * (1 / std::max(LongP(to), 1.0f)) * std::min(LongP(to) * 3, kHabits[BEE].run);
     b.v = b.v + (want + P3{ sinf(b.age * 11 + b.own * 9) * 26, cosf(b.age * 13) * 18, cosf(b.age * 9 + b.own * 5) * 26 } - b.v) * std::min(dt * 5, 1.0f);
     b.at = b.at + b.v * dt;
@@ -423,7 +439,7 @@ static void Butterfly_(Beast& b, float dt) {
     return;
   }
   // it never flies straight: each stroke lifts it, and the next one sends it somewhere else
-  if (danger > 1 && b.state != FLEE) { b.state = FLEE; b.until = R(1.2f, 2.2f); b.goal = b.at + away * 500.0f + P3{ 0, R(80, 190), 0 }; }
+  if (danger > 1 && b.state != FLEE) { b.state = FLEE; b.until = R(1.2f, 2.2f); b.goal = Free(b, b.at + away * 500.0f + P3{ 0, R(80, 190), 0 }); }
   if (b.state == PAIR) {
     // two of them circle around each other and climb
     const float a = b.age * 5.2f + (b.own < 0.5f ? 0 : 3.1416f), r = 17 + 6 * sinf(b.age * 2.1f);
@@ -443,6 +459,7 @@ static void Butterfly_(Beast& b, float dt) {
     b.goal = { b.home.x + R(-480, 480), b.ground + R(80, 200), b.home.z + R(-480, 480) };
     SceneHit h;
     if (Down(b.goal + P3{ 0, 260, 0 }, 900, h)) { b.goal.y = h.at[1] + R(80, 200); b.ground = h.at[1]; }
+    b.goal = Free(b, b.goal);
     for (Beast& o : g_beasts) if (&o != &b && o.kind == BUTTERFLY_ && o.look == b.look && o.state == GO && LongP(o.at - b.at) < 420 && LifeChance() < 0.22f) {
       const P3 mid = (o.at + b.at) * 0.5f;
       o.state = b.state = PAIR; o.home = b.home = mid; o.until = b.until = R(3.5f, 6); b.own = 0.25f; o.own = 0.75f; o.age = b.age;
@@ -479,6 +496,18 @@ static void Moth_(Beast& b, float dt) {
   b.phase += dt * 34;
   if (far_ > 420) b.leaves = true;
 }
+// not through walls: it turns away from what is ahead. true: it had to
+static bool Bounce(Beast& b, float dt, float each, float seconds) {
+  b.look_ -= dt;
+  if (b.look_ > 0) return false;
+  b.look_ = each;
+  const P3 ahead = b.v * seconds;
+  SceneHit h;
+  if (!Scene_Trace(&b.at.x, &ahead.x, h, true)) return false;
+  const P3 n{ h.n[0], h.n[1], h.n[2] };
+  b.v = b.v - n * (DotP(b.v, n) * 1.7f);
+  return true;
+}
 static void Bird(Beast& b, float dt) {
   const Habit& h = kHabits[b.kind];
   const float flap = b.kind == SONGBIRD ? 15.0f : b.kind == PIGEON ? 8.5f : 4.6f;
@@ -494,7 +523,7 @@ static void Bird(Beast& b, float dt) {
   if (danger > 1) {
     // most of them only move on to another place, where they can still be seen
     g_soon = g_eye + g_going * 3.5f;
-    const Ground* const next = b.kind == GULL || (!lost && LifeChance() > 0.75f) ? nullptr : Pick(g_land, ~(1u << LAND_WATER | 1u << LAND_NONE), lost ? 550.0f : 800.0f, lost ? 1300.0f : 1700.0f, true);
+    const Ground* const next = b.kind == GULL || (!lost && LifeChance() > 0.75f) ? nullptr : Pick(g_land, ~(1u << LAND_WATER | 1u << LAND_NONE), lost ? 550.0f : 800.0f, lost ? 1300.0f : 1700.0f, true, true);
     const P3 there = next ? next->at : P3{};
     // when one goes, all go
     for (Beast& o : g_beasts) if (o.group == b.group && o.kind == b.kind && (o.state == REST || o.state == LEAP || o.state == LANDING) && !o.leaves) {
@@ -511,11 +540,15 @@ static void Bird(Beast& b, float dt) {
     const float up_ = b.age < 0 ? 0 : std::max(260 - LongP(P3{ b.v.x, 0, b.v.z }) * 0.18f, 110.0f) * (0.70f + 0.60f * (b.own * 7.3f - floorf(b.own * 7.3f)));
     const P3 want = P3{ b.goal.x, 0, b.goal.z } * h.run + P3{ sinf(b.age * 1.7f + b.own * 9) * 90, up_, cosf(b.age * 1.4f + b.own * 7) * 90 };
     b.v = b.v + (want - b.v) * std::min(dt * 2.6f, 1.0f);
+    const bool looks = b.look_ <= dt;
+    if (Bounce(b, dt, 0.1f, 0.35f)) b.goal = UnitP(P3{ b.v.x, 0, b.v.z });
+    // nor through a gate into a house: up, and back
+    else if (looks && UnderSky(b.at) && !UnderSky(b.at + b.v * 0.35f)) { b.goal = Facing(atan2f(-b.v.x, -b.v.z) + R(-0.9f, 0.9f)); b.v = { b.v.x * -0.3f, std::max(b.v.y, 200.0f), b.v.z * -0.3f }; }
     b.at = b.at + b.v * dt;
     b.wings = std::min(b.wings + dt * 7, 1.0f);
     b.phase += dt * flap * 6.2832f * (b.kind == SONGBIRD && sinf(b.age * 4.5f + b.own * 9) > 0.5f ? 0.1f : 1);
     if (LongP(b.at - g_eye) > 4200) b.age = 1e6f;
-    if (b.back > 0 && (b.back -= dt) <= 0) { SceneHit h; b.back = 0; if (Perch(b.home, 130, h)) { b.state = LANDING; b.goal = b.home = { h.at[0], h.at[1], h.at[2] }; b.up = { h.n[0], h.n[1], h.n[2] }; b.light = h.light; } else b.leaves = true; }
+    if (b.back > 0 && (b.back -= dt) <= 0) { SceneHit h; b.back = 0; if (!Perch(b.home, 130, h)) b.leaves = true; else if (Blocked({ h.at[0], h.at[1] + 25, h.at[2] }, b.at)) b.back = 0.4f; else { b.state = LANDING; b.goal = b.home = { h.at[0], h.at[1], h.at[2] }; b.up = { h.n[0], h.n[1], h.n[2] }; b.light = h.light; } }
   }
   else if (b.state == LANDING) {
     const P3 to = b.goal - b.at;
@@ -530,7 +563,10 @@ static void Bird(Beast& b, float dt) {
   else if (b.state == CIRCLE) {
     const float r = b.kind == GULL ? 1100 + 500 * b.own : 700 + 300 * b.own, w = (b.kind == GULL ? 0.42f : 0.55f);
     b.phase += w * dt;
-    const P3 to{ b.home.x + cosf(b.phase) * r, b.home.y + (b.kind == GULL ? 750.0f : 900.0f) + 160 * sinf(b.age * 0.35f + b.own * 9), b.home.z + sinf(b.phase) * r }, was = b.at;
+    // above the roofs and hills that come next
+    b.look_ -= dt;
+    if (b.look_ <= 0) { b.look_ = 0.3f; SceneHit g; b.ground = Down({ b.home.x + cosf(b.phase + w) * r, b.home.y + 4000, b.home.z + sinf(b.phase + w) * r }, 5000, g) ? g.at[1] : -1e6f; }
+    const P3 to{ b.home.x + cosf(b.phase) * r, std::max(b.home.y + (b.kind == GULL ? 750.0f : 900.0f), b.ground + 350) + 160 * sinf(b.age * 0.35f + b.own * 9), b.home.z + sinf(b.phase) * r }, was = b.at;
     b.at = MixP(b.at, to, std::min(dt * 0.9f, 1.0f));
     b.v = b.v + ((b.at - was) * (1 / std::max(dt, 0.001f)) - b.v) * std::min(dt * 5, 1.0f);
     b.wings = 1;
@@ -543,7 +579,7 @@ static void Bird(Beast& b, float dt) {
       const P3 on = b.home + P3{ cosf(a) * 95, 160, sinf(a) * 95 };
       SceneHit g;
       Beast probe = b; probe.at = on; P3 dummy;
-      if (Danger(probe, h.shy * 1.3f, dummy) < 1 && Down(on, 500, g) && g.land != LAND_WATER) { b.state = LANDING; b.goal = { g.at[0], g.at[1], g.at[2] }; b.up = { g.n[0], g.n[1], g.n[2] }; b.light = g.light; } else b.until = R(4, 9);
+      if (Danger(probe, h.shy * 1.3f, dummy) < 1 && Down(on, 500, g) && g.land != LAND_WATER && !g.inside && !Blocked({ g.at[0], g.at[1] + 25, g.at[2] }, b.at)) { b.state = LANDING; b.goal = { g.at[0], g.at[1], g.at[2] }; b.up = { g.n[0], g.n[1], g.n[2] }; b.light = g.light; } else b.until = R(4, 9);
     }
   }
   else {
@@ -562,7 +598,7 @@ static void Bird(Beast& b, float dt) {
         if (c < 0.42f) { b.peck = 1; b.until = R(0.3f, 0.8f); }
         else if (c < 0.62f) { b.want = b.turn + R(-1.4f, 1.4f); b.until = R(0.3f, 1.2f); }
         else {
-          b.want = LongP(b.at - b.home) > 160 ? atan2f(b.home.x - b.at.x, b.home.z - b.at.z) : b.turn + R(-0.7f, 0.7f);
+          b.want = LongP(b.at - b.home) > 160 || !UnderSky(b.at) ? atan2f(b.home.x - b.at.x, b.home.z - b.at.z) : b.turn + R(-0.7f, 0.7f);
           const P3 way = Facing(b.want);
           const float hop = b.kind == SONGBIRD ? 1.0f : 1.35f;
           b.turn = b.want; b.v = P3{ way.x * 55, 75, way.z * 55 } * hop; b.state = LEAP;
@@ -573,6 +609,8 @@ static void Bird(Beast& b, float dt) {
   if (b.state == FLY || b.state == LANDING || b.state == CIRCLE) { if (b.v.x * b.v.x + b.v.z * b.v.z > 400) b.want = atan2f(b.v.x, b.v.z); Turn(b, dt, 7); }
 }
 static void Bat_(Beast& b, float dt) {
+  // the player went into a house: it stays outside. In a cave it is at home
+  if (g_open < 0.3f && g_share[LAND_ROCK] <= 0.3f) b.leaves = true;
   // it turns all the time, faster than one can follow
   if (LifeChance() < dt * 3.2f) b.want = b.turn + R(-1.9f, 1.9f);
   const P3 off{ b.at.x - g_eye.x, 0, b.at.z - g_eye.z };
@@ -582,8 +620,7 @@ static void Bat_(Beast& b, float dt) {
   const P3 want = Facing(b.turn) * speed + P3{ 0, std::clamp((high - b.at.y) * 1.8f, -220.0f, 220.0f) + 60 * sinf(b.age * 7.7f), 0 };
   b.v = b.v + (want - b.v) * std::min(dt * 5, 1.0f);
   const P3 was = b.at;
-  b.look_ -= dt;
-  if (b.look_ <= 0) { b.look_ = 0.08f; const P3 ahead = b.v * 0.22f; SceneHit h; if (Scene_Trace(&b.at.x, &ahead.x, h, true)) { const P3 n{ h.n[0], h.n[1], h.n[2] }; b.v = b.v - n * (DotP(b.v, n) * 1.7f); b.want = b.turn = atan2f(b.v.x, b.v.z); } }
+  if (Bounce(b, dt, 0.08f, 0.22f)) b.want = b.turn = atan2f(b.v.x, b.v.z);
   b.at = b.at + b.v * dt;
   b.phase += dt * 62; b.wings = 1;
 }
@@ -1070,6 +1107,10 @@ void Life_Frame(const Place& place, const Lamps& lamps) {
       if (have[b.kind] > g_wanted_[b.kind] * 1.6f + 3) { b.leaves = true; if (b.kind >= SONGBIRD && b.kind <= PIGEON) { b.state = FLY; b.goal = Facing(R(0, 6.28f)); } }
     }
     if (LifeTest()) {
+      // what lives in the open must not be seen in houses
+      std::string in;
+      for (const Beast& b : g_beasts) if ((b.kind == BUTTERFLY_ || b.kind == BEE || (b.kind >= SONGBIRD && b.kind <= PIGEON)) && !UnderSky(b.at)) { char t[48]; sprintf_s(t, " %s %.0fm", kBeasts[b.kind], LongP(b.at - g_eye) / 100); if (in.size() < 600) in += t; }
+      Log("TEST under a roof:%s", in.c_str());
       std::string s;
       for (int k = 0; k < KINDS; k++) if (have[k] > 0 || g_wanted_[k] > 0.5f) { char t[64]; sprintf_s(t, " %s %.0f/%.1f", kBeasts[k], have[k], g_wanted_[k]); s += t; }
       std::string v;
