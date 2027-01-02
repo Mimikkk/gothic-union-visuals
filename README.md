@@ -61,7 +61,7 @@ Tested with the GD3D11 of the Steam Workshop on an AMD card (RX 7900 XTX) and, b
 ## Credits
 
 - [Mimikkk](https://github.com/Mimikkk): author
-- [Zdanc32](https://github.com/Zdanc32): found out why NVIDIA cards stopped with GD3D11 and fixed it, `DriverThreads` for NVIDIA, the fix for saves with a cut limb, birds, butterflies and bees that stay out of houses
+- [Zdanc32](https://github.com/Zdanc32): found out why NVIDIA cards stopped with GD3D11 and fixed it, `DriverThreads` for NVIDIA, the fix for saves with a cut limb, the fix for people with many wounds who lose a limb, birds, butterflies and bees that stay out of houses
 
 [All contributors](https://github.com/Mimikkk/gothic-union-visuals/graphs/contributors)
 

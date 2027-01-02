@@ -1,5 +1,5 @@
 #pragma once
-#define ZV_VERSION "0.15.0"
+#define ZV_VERSION "0.15.1"
 #include "Engine.h"
 // The world as plain triangles, for things that the renderer of the game cannot do: shadows and grass. Scene.cpp reads the game,
 // Shadow.cpp draws, and neither knows the headers of the other
