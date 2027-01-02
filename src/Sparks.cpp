@@ -14,12 +14,23 @@
 
 namespace ENGINE {
 
-template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr; } }
+template <class T> static void Drop(T*& p) {
+  if (p) {
+    p->Release();
+    p = nullptr;
+  }
+}
 // The name must not be used in another file: the linker keeps only one std::vector for each name, whatever the size
-struct CardCorner { float x, y, seed[4], root[3]; };
+struct CardCorner {
+  float x, y, seed[4], root[3];
+};
 static const float kSides[6][2] = { { -1, -1 }, { -1, 1 }, { 1, 1 }, { -1, -1 }, { 1, 1 }, { 1, -1 } };
 // the fireflies of one square of the world. They stay where they are, so it is made once
-struct Swarm { IDirect3DVertexBuffer9* buffer = nullptr; UINT count = 0; bool ready = false; };
+struct Swarm {
+  IDirect3DVertexBuffer9* buffer = nullptr;
+  UINT count = 0;
+  bool ready = false;
+};
 static std::unordered_map<unsigned, Swarm> g_swarms;
 static unsigned g_world = 0;
 static const int kCards = 1600;
@@ -27,15 +38,26 @@ static IDirect3DVertexBuffer9* g_cards = nullptr;
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static IDirect3DVertexDeclaration9* g_glowLayout = nullptr;
 
-static void DropSwarms() { for (auto& s : g_swarms) Drop(s.second.buffer); g_swarms.clear(); }
-void Sparks_Drop() { DropSwarms(); Drop(g_cards); Drop(g_layout); Drop(g_glowLayout); }
+static void DropSwarms() {
+  for (auto& s : g_swarms) Drop(s.second.buffer);
+  g_swarms.clear();
+}
+void Sparks_Drop() {
+  DropSwarms();
+  Drop(g_cards);
+  Drop(g_layout);
+  Drop(g_glowLayout);
+}
 
 static IDirect3DVertexBuffer9* Upload(IDirect3DDevice9* device, const std::vector<CardCorner>& all) {
   const UINT bytes = (UINT)(all.size() * sizeof(CardCorner));
   IDirect3DVertexBuffer9* buffer = nullptr;
   void* to = nullptr;
   if (!bytes || FAILED(device->CreateVertexBuffer(bytes, D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT, &buffer, nullptr))) return nullptr;
-  if (FAILED(buffer->Lock(0, bytes, &to, 0))) { Drop(buffer); return nullptr; }
+  if (FAILED(buffer->Lock(0, bytes, &to, 0))) {
+    Drop(buffer);
+    return nullptr;
+  }
   memcpy(to, all.data(), bytes);
   buffer->Unlock();
   return buffer;
@@ -43,40 +65,56 @@ static IDirect3DVertexBuffer9* Upload(IDirect3DDevice9* device, const std::vecto
 
 static void Swarms(IDirect3DDevice9* device, const Place& place) {
   const unsigned world = Scene_World();
-  if (world != g_world) { DropSwarms(); g_world = world; }
+  if (world != g_world) {
+    DropSwarms();
+    g_world = world;
+  }
   if (!world) return;
   const int cx = (int)floorf(place.world[0][3] / kCell), cz = (int)floorf(place.world[2][3] / kCell);
   for (auto it = g_swarms.begin(); it != g_swarms.end();) {
     const int x = (int)(it->first >> 16) - 32768, z = (int)(it->first & 0xFFFF) - 32768;
-    if (std::max(abs(x - cx), abs(z - cz)) > 2) { Drop(it->second.buffer); it = g_swarms.erase(it); } else ++it;
+    if (std::max(abs(x - cx), abs(z - cz)) > 2) {
+      Drop(it->second.buffer);
+      it = g_swarms.erase(it);
+    } else ++it;
   }
-  for (int x = cx - 1; x <= cx + 1; x++) for (int z = cz - 1; z <= cz + 1; z++) {
-    Swarm& s = g_swarms[(unsigned)(x + 32768) << 16 | ((unsigned)(z + 32768) & 0xFFFF)];
-    if (s.ready) continue;
-    s.ready = true;
-    std::vector<ForestSpot> spots;
-    Scene_Forest(x, z, spots);
-    std::vector<CardCorner> all;
-    unsigned n = (unsigned)(x * 31 + z * 1009) | 1;
-    auto chance = [&] { n = n * 1664525u + 1013904223u; return (n >> 8) / 16777216.0f; };
-    for (const ForestSpot& p : spots) {
-      const float a = chance(), b = chance(), c = chance(), d = chance();
-      for (auto& k : kSides) all.push_back({ k[0], k[1], { a, b, c, d }, { p.x, p.y, p.z } });
+  for (int x = cx - 1; x <= cx + 1; x++)
+    for (int z = cz - 1; z <= cz + 1; z++) {
+      Swarm& s = g_swarms[(unsigned)(x + 32768) << 16 | ((unsigned)(z + 32768) & 0xFFFF)];
+      if (s.ready) continue;
+      s.ready = true;
+      std::vector<ForestSpot> spots;
+      Scene_Forest(x, z, spots);
+      std::vector<CardCorner> all;
+      unsigned n = (unsigned)(x * 31 + z * 1009) | 1;
+      auto chance = [&] {
+        n = n * 1664525u + 1013904223u;
+        return (n >> 8) / 16777216.0f;
+      };
+      for (const ForestSpot& p : spots) {
+        const float a = chance(), b = chance(), c = chance(), d = chance();
+        for (auto& k : kSides) all.push_back({ k[0], k[1], { a, b, c, d }, { p.x, p.y, p.z } });
+      }
+      s.buffer = Upload(device, all);
+      s.count = s.buffer ? (UINT)spots.size() : 0;
+      // one square in each picture
+      return;
     }
-    s.buffer = Upload(device, all);
-    s.count = s.buffer ? (UINT)spots.size() : 0;
-    // one square in each picture
-    return;
-  }
 }
 
 static bool Make(IDirect3DDevice9* device) {
   if (g_cards) return true;
-  const D3DVERTEXELEMENT9 layout[] = { { 0, 0, D3DDECLTYPE_FLOAT2, 0, D3DDECLUSAGE_POSITION, 0 }, { 0, 8, D3DDECLTYPE_FLOAT4, 0, D3DDECLUSAGE_TEXCOORD, 0 }, { 0, 24, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_TEXCOORD, 1 }, D3DDECL_END() };
+  const D3DVERTEXELEMENT9 layout[] = { { 0, 0, D3DDECLTYPE_FLOAT2, 0, D3DDECLUSAGE_POSITION, 0 },
+                                       { 0, 8, D3DDECLTYPE_FLOAT4, 0, D3DDECLUSAGE_TEXCOORD, 0 },
+                                       { 0, 24, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_TEXCOORD, 1 },
+                                       D3DDECL_END() };
   if (!g_layout && FAILED(device->CreateVertexDeclaration(layout, &g_layout))) return false;
   std::vector<CardCorner> all;
   unsigned n = 12345;
-  auto chance = [&] { n = n * 1664525u + 1013904223u; return (n >> 8) / 16777216.0f; };
+  auto chance = [&] {
+    n = n * 1664525u + 1013904223u;
+    return (n >> 8) / 16777216.0f;
+  };
   for (int i = 0; i < kCards; i++) {
     const float a = chance(), b = chance(), c = chance(), d = chance();
     for (auto& k : kSides) all.push_back({ k[0], k[1], { a, b, c, d }, {} });
@@ -86,7 +124,8 @@ static bool Make(IDirect3DDevice9* device) {
 }
 
 // strength: sparks and glitter, dust, fireflies
-void Sparks_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, const Lamps& lamps, const float strength[3], int height) {
+void Sparks_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, const Lamps& lamps,
+                 const float strength[3], int height) {
   if (!Make(device)) return;
   if (strength[2] > 0.01f) Swarms(device, place);
   device->SetVertexDeclaration(g_layout);
@@ -111,7 +150,10 @@ void Sparks_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3D
     device->SetPixelShaderConstantF(66, set, 1);
     // light multiplies what is there, everything else is added
     device->SetRenderState(D3DRS_SRCBLEND, kind == 2 ? D3DBLEND_DESTCOLOR : D3DBLEND_ONE);
-    if (kind < 2) { device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, count[kind] * 2); continue; }
+    if (kind < 2) {
+      device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, count[kind] * 2);
+      continue;
+    }
     for (auto& s : g_swarms) {
       if (!s.second.buffer) continue;
       device->SetStreamSource(0, s.second.buffer, 0, sizeof(CardCorner));
@@ -122,19 +164,31 @@ void Sparks_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3D
 }
 
 // what flies away from blows and spells (Impact.cpp): first the light on what is around it, then the sparks themselves
-struct GlowCorner { float x, y, at[4], along[4], color[4]; };
+struct GlowCorner {
+  float x, y, at[4], along[4], color[4];
+};
 void Glow_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, int width, int height) {
-  const D3DVERTEXELEMENT9 layout[] = { { 0, 0, D3DDECLTYPE_FLOAT2, 0, D3DDECLUSAGE_POSITION, 0 }, { 0, 8, D3DDECLTYPE_FLOAT4, 0, D3DDECLUSAGE_TEXCOORD, 0 }, { 0, 24, D3DDECLTYPE_FLOAT4, 0, D3DDECLUSAGE_TEXCOORD, 1 }, { 0, 40, D3DDECLTYPE_FLOAT4, 0, D3DDECLUSAGE_TEXCOORD, 2 }, D3DDECL_END() };
+  const D3DVERTEXELEMENT9 layout[] = { { 0, 0, D3DDECLTYPE_FLOAT2, 0, D3DDECLUSAGE_POSITION, 0 },
+                                       { 0, 8, D3DDECLTYPE_FLOAT4, 0, D3DDECLUSAGE_TEXCOORD, 0 },
+                                       { 0, 24, D3DDECLTYPE_FLOAT4, 0, D3DDECLUSAGE_TEXCOORD, 1 },
+                                       { 0, 40, D3DDECLTYPE_FLOAT4, 0, D3DDECLUSAGE_TEXCOORD, 2 },
+                                       D3DDECL_END() };
   if (!g_glowLayout && FAILED(device->CreateVertexDeclaration(layout, &g_glowLayout))) return;
   for (int pass = 0; pass < 2; pass++) {
     static bool warm[2] = {};
     static const std::vector<GlowBit> none(1, GlowBit{ { 0, 0, 0 }, 1 });
-    const std::vector<GlowBit>& real = Impact_Glow(pass == 0), & bits = real.empty() && !warm[pass] ? none : real; // see Dents_Draw
+    const std::vector<GlowBit>&real = Impact_Glow(pass == 0), &bits = real.empty() && !warm[pass] ? none : real;  // see Dents_Draw
     if (bits.empty()) continue;
     warm[pass] = true;
     static std::vector<GlowCorner> all;
     all.clear();
-    for (const GlowBit& b : bits) for (auto& k : kSides) { GlowCorner c{ k[0], k[1], { b.at[0], b.at[1], b.at[2], b.wide }, { b.along[0], b.along[1], b.along[2], b.kind }, { b.color[0], b.color[1], b.color[2], b.color[3] } }; all.push_back(c); }
+    for (const GlowBit& b : bits)
+      for (auto& k : kSides) {
+        GlowCorner c{
+          k[0], k[1], { b.at[0], b.at[1], b.at[2], b.wide }, { b.along[0], b.along[1], b.along[2], b.kind }, { b.color[0], b.color[1], b.color[2], b.color[3] }
+        };
+        all.push_back(c);
+      }
     device->SetVertexDeclaration(g_glowLayout);
     device->SetVertexShader(vs);
     device->SetPixelShader(ps);
@@ -154,4 +208,4 @@ void Glow_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPi
   Post_Opaque(device);
 }
 
-} // namespace ENGINE
+}  // namespace ENGINE

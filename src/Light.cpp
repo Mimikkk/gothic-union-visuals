@@ -27,7 +27,9 @@ bool IsDark(zCSkyControler_Outdoor* sky) {
 #endif
 }
 
-struct Rgb { float r, g, b; };
+struct Rgb {
+  float r, g, b;
+};
 static Rgb Mix(const Rgb& a, const Rgb& b, float t) { return { a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t }; }
 
 // ================================================================ the light
@@ -125,7 +127,10 @@ float g_sunWay[3] = {};
 // 1 = the sun is up, less for the moon
 static float g_sunLight = 0;
 // GD3D11 has a sky of its own and leaves those of the game as they come out of the memory: any numbers at all, or none, and then the whole picture is black
-static bool IsWay(const zVEC3& v) { const float l = v[0] * v[0] + v[1] * v[1] + v[2] * v[2]; return l > 0.9f && l < 1.1f; }
+static bool IsWay(const zVEC3& v) {
+  const float l = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+  return l > 0.9f && l < 1.1f;
+}
 Sun SunNow(zCCamera& camera, float halfWidth, float halfHeight) {
   Sun s{};
   s.night = 1;
@@ -140,7 +145,10 @@ Sun SunNow(zCCamera& camera, float halfWidth, float halfHeight) {
     // around the axis, against the clock
     zVEC3 axis = planet.rotAxis, p = planet.pos;
     // (the same in all three games)
-    if (!IsWay(axis) || !IsWay(p)) { axis = zVEC3(1, 0, 0); p = i == 0 ? zVEC3(-0.514496f, 0, 0.857493f) : zVEC3(-0.351123f, 0, 0.936329f); }
+    if (!IsWay(axis) || !IsWay(p)) {
+      axis = zVEC3(1, 0, 0);
+      p = i == 0 ? zVEC3(-0.514496f, 0, 0.857493f) : zVEC3(-0.351123f, 0, 0.936329f);
+    }
     axis.Normalize();
     p.Normalize();
     const float c = cosf(-turn), k = sinf(-turn), along = axis[0] * p[0] + axis[1] * p[1] + axis[2] * p[2];
@@ -150,7 +158,10 @@ Sun SunNow(zCCamera& camera, float halfWidth, float halfHeight) {
     if (i == 0) s.night = std::clamp((0.06f - at[1]) / 0.16f, 0.0f, 1.0f);
     // above the horizon
     const float up = std::clamp((at[1] + 0.06f) / 0.14f, 0.0f, 1.0f), strong = up * (i == 0 ? 1.0f : 0.40f);
-    if (strong <= best) { other = strong; continue; }
+    if (strong <= best) {
+      other = strong;
+      continue;
+    }
     other = best;
     best = strong;
     g_sunLight = up * (i == 0 ? 1.0f : 0.13f);
@@ -160,7 +171,9 @@ Sun SunNow(zCCamera& camera, float halfWidth, float halfHeight) {
     // low = red gold, high = almost white, the moon = pale blue
     const float high = std::clamp(at[1] / 0.55f, 0.0f, 1.0f);
     const Rgb color = i == 0 ? Mix({ 1.0f, 0.52f, 0.22f }, { 1.0f, 0.93f, 0.78f }, sqrtf(high)) : Rgb{ 0.55f, 0.68f, 1.0f };
-    s.color[0] = color.r; s.color[1] = color.g; s.color[2] = color.b;
+    s.color[0] = color.r;
+    s.color[1] = color.g;
+    s.color[2] = color.b;
     // the air is thickest for a low sun
     s.air = strong * (i == 0 ? 1.0f - 0.55f * high : 0.6f);
     s.rays = strong;
@@ -179,8 +192,7 @@ Sun SunNow(zCCamera& camera, float halfWidth, float halfHeight) {
     // fade out when it leaves the picture
     const float outside = std::max(fabsf(s.x - 0.5f), fabsf(s.y - 0.5f));
     s.rays *= std::clamp((1.1f - outside) / 0.5f, 0.0f, 1.0f);
-  }
-  else s.rays = 0;
+  } else s.rays = 0;
   return s;
 }
 
@@ -188,10 +200,12 @@ Sun SunNow(zCCamera& camera, float halfWidth, float halfHeight) {
 // Lights are not in the lists of things but in lists of their own, in every leaf of the tree of the world that they reach
 static void CollectLights(zCBspBase* node, const zTBBox3D& box, std::vector<zCVobLight*>& out) {
   while (node) {
-    for (int j = 0; j < 3; j++) if (node->bbox3D.mins[j] > box.maxs[j] || node->bbox3D.maxs[j] < box.mins[j]) return;
+    for (int j = 0; j < 3; j++)
+      if (node->bbox3D.mins[j] > box.maxs[j] || node->bbox3D.maxs[j] < box.mins[j]) return;
     if (node->nodeType == zBSP_LEAF) {
       auto& list = ((zCBspLeaf*)node)->lightVobList;
-      for (int i = 0; i < list.GetNum(); i++) if (list[i]) out.push_back(list[i]);
+      for (int i = 0; i < list.GetNum(); i++)
+        if (list[i]) out.push_back(list[i]);
       return;
     }
     CollectLights(((zCBspNode*)node)->front, box, out);
@@ -213,7 +227,8 @@ static bool IsMagic(zCVob* vob) {
   const zSTRING name = vob->visual->GetVisualName();
   const char* text = name.ToChar();
   if (!text) return false;
-  for (const char* no : { "SMOKE", "WATER", "MIST", "FOG", "DUST", "STEAM", "RAIN", "FLY", "FLIES", "LEAF", "LEAVES" }) if (strstr(text, no)) return false;
+  for (const char* no : { "SMOKE", "WATER", "MIST", "FOG", "DUST", "STEAM", "RAIN", "FLY", "FLIES", "LEAF", "LEAVES" })
+    if (strstr(text, no)) return false;
   return true;
 }
 static float FlameRange(zCVob* vob) {
@@ -236,15 +251,25 @@ static float FlameRangeByName(zCVob* vob) {
 // How much of a lamp can be seen from the camera, 0 to 1. The glow of the air must not come through walls. Rays from the camera to the lamp
 // and to places around it, a few in each picture, and slow changes, so that it does not switch when somebody walks past
 static float Visible(const zVEC3& lamp, const zVEC3& eye) {
-  struct Seen { float now = -1, goal = 0; ULONGLONG checked = 0, used = 0; int next = 0, open = 0; };
+  struct Seen {
+    float now = -1, goal = 0;
+    ULONGLONG checked = 0, used = 0;
+    int next = 0, open = 0;
+  };
   static std::unordered_map<unsigned long long, Seen> known;
   static ULONGLONG cleaned = 0;
   static int rays = 0;
   static ULONGLONG frame = 0;
   const ULONGLONG time = GetTickCount64();
   // one ray crosses a world of 1.5 million polygons, so there are only two in each picture
-  if (time != frame) { frame = time; rays = 0; }
-  if (time - cleaned > 5000) { cleaned = time; for (auto i = known.begin(); i != known.end();) i = time - i->second.used > 5000 ? known.erase(i) : std::next(i); }
+  if (time != frame) {
+    frame = time;
+    rays = 0;
+  }
+  if (time - cleaned > 5000) {
+    cleaned = time;
+    for (auto i = known.begin(); i != known.end();) i = time - i->second.used > 5000 ? known.erase(i) : std::next(i);
+  }
   unsigned long long key = 0;
   for (int j = 0; j < 3; j++) key = key << 21 | ((unsigned long long)(long long)floorf(lamp[j] / 40) & 0x1FFFFF);
   Seen& s = known[key];
@@ -253,12 +278,16 @@ static float Visible(const zVEC3& lamp, const zVEC3& eye) {
     static const float kAround[5][3] = { { 0, 0, 0 }, { 55, 20, 0 }, { -55, 20, 0 }, { 0, 20, 55 }, { 0, 20, -55 } };
     const float* o = kAround[s.next];
     const zVEC3 way(lamp[0] + o[0] - eye[0], lamp[1] + o[1] - eye[1], lamp[2] + o[2] - eye[2]);
-    const bool open = !ogame->GetGameWorld()->TraceRayNearestHit(eye, way, (zCVob*)nullptr, zTRACERAY_VOB_IGNORE | zTRACERAY_STAT_POLY | zTRACERAY_POLY_IGNORE_TRANSP | zTRACERAY_FIRSTHIT);
+    const bool open = !ogame->GetGameWorld()->TraceRayNearestHit(
+        eye, way, (zCVob*)nullptr, zTRACERAY_VOB_IGNORE | zTRACERAY_STAT_POLY | zTRACERAY_POLY_IGNORE_TRANSP | zTRACERAY_FIRSTHIT);
     rays++;
     s.open += open;
     // the first one alone decides for a lamp that is new
     if (s.now < 0) s.now = s.goal = open ? 1.0f : 0.0f;
-    if (++s.next == 5) { s.goal = std::min(s.open / 3.0f, 1.0f); s.next = s.open = 0; }
+    if (++s.next == 5) {
+      s.goal = std::min(s.open / 3.0f, 1.0f);
+      s.next = s.open = 0;
+    }
     s.checked = time;
   }
   const float passed = s.used ? std::min((time - s.used) / 1000.0f, 0.1f) : 0;
@@ -280,12 +309,24 @@ Lamps LampsNow(zCCamera& camera) {
   zVEC3 eye;
   for (int j = 0; j < 3; j++) eye[j] = -(m[0][j] * m[0][3] + m[1][j] * m[1][3] + m[2][j] * m[2][3]);
   zTBBox3D box;
-  for (int j = 0; j < 3; j++) { box.mins[j] = eye[j] - 2200; box.maxs[j] = eye[j] + 2200; }
+  for (int j = 0; j < 3; j++) {
+    box.mins[j] = eye[j] - 2200;
+    box.maxs[j] = eye[j] + 2200;
+  }
   zCBspTree& tree = ogame->GetGameWorld()->bspTree;
   if (!tree.bspRoot) return l;
 
   // flame: there is something that burns or shines. Many lights of the game only make a room brighter and have no source
-  struct Near { float weight; zVEC3 at; float range; Rgb color; zVEC3 where; bool flame; zVEC3 source; float size, off; };
+  struct Near {
+    float weight;
+    zVEC3 at;
+    float range;
+    Rgb color;
+    zVEC3 where;
+    bool flame;
+    zVEC3 source;
+    float size, off;
+  };
   static std::vector<Near> list;
   list.clear();
   static std::vector<zCVobLight*> lights;
@@ -300,7 +341,10 @@ Lamps LampsNow(zCCamera& camera) {
     const float strong = d.range > 1500 ? 0.4f : 1.0f;
     // the lamps of the game are almost pure red. Real flames are golden. Other colors, like those of spells, stay
     Rgb c = { d.lightColor.r * strong, d.lightColor.g * strong, d.lightColor.b * strong };
-    if (c.r > c.b * 3) { c.g = std::max(c.g, c.r * 0.50f); c.b = std::max(c.b, c.r * 0.17f); }
+    if (c.r > c.b * 3) {
+      c.g = std::max(c.g, c.r * 0.50f);
+      c.b = std::max(c.b, c.r * 0.17f);
+    }
     const zVEC3 p = light->GetPositionWorld();
     list.push_back({ 0, p, std::min(d.range, 1500.0f), c, p, false, p, 0, 1e9f });
   }
@@ -322,9 +366,16 @@ Lamps LampsNow(zCCamera& camera) {
       const float later = range > 0 ? 0.0f : 1e6f;
       for (size_t k = 0; k < known; k++) {
         const float x = list[k].at[0] - tip[0], y = list[k].at[1] - tip[1], z = list[k].at[2] - tip[2], d = x * x + y * y + z * z;
-        if (d < off && d + later < list[k].off) { off = d; best = &list[k]; }
+        if (d < off && d + later < list[k].off) {
+          off = d;
+          best = &list[k];
+        }
       }
-      if (best) { best->off = off + later; best->source = tip; best->size = range > 0 ? range : -400; }
+      if (best) {
+        best->off = off + later;
+        best->source = tip;
+        best->size = range > 0 ? range : -400;
+      }
     }
     if (range <= 0) continue;
     // one fire is made of several things, and some have a light of their own
@@ -349,7 +400,11 @@ Lamps LampsNow(zCCamera& camera) {
 
   // Lights of torches change their color all the time, and flames have no particles for moments, or when nobody looks at them. What a lamp is
   // must not change with that: where a flame has been seen, there is one for as long as the light is on
-  struct Hearth { zVEC3 source; float size; ULONGLONG seen; };
+  struct Hearth {
+    zVEC3 source;
+    float size;
+    ULONGLONG seen;
+  };
   static std::unordered_map<unsigned long long, Hearth> hearths;
   const ULONGLONG moment = GetTickCount64();
   if (hearths.size() > 600) hearths.clear();
@@ -358,7 +413,10 @@ Lamps LampsNow(zCCamera& camera) {
     for (int j = 0; j < 3; j++) key = key << 21 | ((unsigned long long)(long long)floorf(n.at[j] / 50 + 0.5f) & 0x1FFFFF);
     const auto known_ = hearths.find(key);
     if (n.size > 0) hearths[key] = { n.source, n.size, moment };
-    else if (known_ != hearths.end() && moment - known_->second.seen < 120000) { n.source = known_->second.source; n.size = known_->second.size; }
+    else if (known_ != hearths.end() && moment - known_->second.seen < 120000) {
+      n.source = known_->second.source;
+      n.size = known_->second.size;
+    }
     const bool warm = n.color.r > n.color.b * 1.55f && n.color.r > n.color.g;
     // no glitter of magic around a torch
     if (warm && n.size < 0) n.size = 0;
@@ -414,7 +472,10 @@ Lamps LampsNow(zCCamera& camera) {
     std::swap(l.source[i], l.source[to]);
   }
   // the same place in the list of the sparks for as long as a lamp is near
-  struct Kept { long long key = 0; bool used = false; };
+  struct Kept {
+    long long key = 0;
+    bool used = false;
+  };
   static Kept kept[12];
   for (Kept& k : kept) k.used = false;
   long long keys[12] = {};
@@ -423,16 +484,29 @@ Lamps LampsNow(zCCamera& camera) {
     // where the flame is in the world: the camera must not count
     float w[3];
     for (int j = 0; j < 3; j++) w[j] = eye[j] + m[0][j] * l.source[i][0] + m[1][j] * l.source[i][1] + m[2][j] * l.source[i][2];
-    keys[i] = ((long long)floorf(w[0] / 60 + 0.5f) & 0xFFFFF) << 40 | ((long long)floorf(w[1] / 60 + 0.5f) & 0xFFFFF) << 20 | ((long long)floorf(w[2] / 60 + 0.5f) & 0xFFFFF);
+    keys[i] = ((long long)floorf(w[0] / 60 + 0.5f) & 0xFFFFF) << 40 | ((long long)floorf(w[1] / 60 + 0.5f) & 0xFFFFF) << 20 |
+              ((long long)floorf(w[2] / 60 + 0.5f) & 0xFFFFF);
     l.slot[i] = -1;
-    for (int k = 0; k < 12; k++) if (!kept[k].used && kept[k].key == keys[i]) { kept[k].used = true; l.slot[i] = k; break; }
+    for (int k = 0; k < 12; k++)
+      if (!kept[k].used && kept[k].key == keys[i]) {
+        kept[k].used = true;
+        l.slot[i] = k;
+        break;
+      }
   }
-  for (int i = 0; i < many; i++) for (int k = 0; k < 12 && l.slot[i] < 0; k++) if (!kept[k].used) { kept[k] = { keys[i], true }; l.slot[i] = k; }
+  for (int i = 0; i < many; i++)
+    for (int k = 0; k < 12 && l.slot[i] < 0; k++)
+      if (!kept[k].used) {
+        kept[k] = { keys[i], true };
+        l.slot[i] = k;
+      }
   static const bool test = GetEnvironmentVariableA("ZVISUALS_TEST", nullptr, 0) > 0;
   static int calls = 0;
   if (test && ++calls % 140 == 100) {
     Log("TEST lamps: %d known to the game, %d flames without a light", (int)known, (int)(list.size() - known));
-    for (size_t i = 0; i < std::min<size_t>(count, 5); i++) Log("TEST   range %.0f color %.0f %.0f %.0f, %.0f away", list[i].range, list[i].color.r, list[i].color.g, list[i].color.b, list[i].weight + list[i].range * 0.5f);
+    for (size_t i = 0; i < std::min<size_t>(count, 5); i++)
+      Log("TEST   range %.0f color %.0f %.0f %.0f, %.0f away", list[i].range, list[i].color.r, list[i].color.g, list[i].color.b,
+          list[i].weight + list[i].range * 0.5f);
   }
   return l;
 }
@@ -441,7 +515,10 @@ Lamps LampsNow(zCCamera& camera) {
 // goes to a goal in a number of seconds
 struct Slow {
   float now = 0;
-  float To(float goal, float seconds, float passed) { now += std::clamp(goal - now, -passed / seconds, passed / seconds); return now; }
+  float To(float goal, float seconds, float passed) {
+    now += std::clamp(goal - now, -passed / seconds, passed / seconds);
+    return now;
+  }
 };
 
 // ---- the weather that was chosen in the panel. The engine works out how hard it rains from two moments of the day. They are only
@@ -463,7 +540,10 @@ void __fastcall ProcessRain_h(zCSkyControler_Outdoor* sky, void* edx) {
   const ULONGLONG time = GetTickCount64();
   const float passed = std::min((time - before) / 1000.0f, 0.5f);
   before = time;
-  if (!g_weather || !sky || sky != Sky()) { Hook_ProcessRain(sky, edx); return; }
+  if (!g_weather || !sky || sky != Sky()) {
+    Hook_ProcessRain(sky, edx);
+    return;
+  }
   static const float kinds[] = { 0, 0, 0.45f, 1 };
   g_rainNow += std::clamp(kinds[g_weather] - g_rainNow, -passed / 3, passed / 3);
   const auto game = sky->rainFX;
@@ -504,7 +584,10 @@ Place PlaceNow(zCCamera& camera) {
   float nearest = 0, farthest = 0;
   int falloff = 0;
   if (zrenderer) zrenderer->GetFogRange(nearest, farthest, falloff);
-  if (farthest <= nearest + 100) { nearest = 1e6f; farthest = 2e6f; }
+  if (farthest <= nearest + 100) {
+    nearest = 1e6f;
+    farthest = 2e6f;
+  }
   r.sea[1] = nearest;
   r.sea[2] = farthest;
   r.above[3] = (time % 3600000) / 1000.0f;
@@ -521,12 +604,18 @@ Place PlaceNow(zCCamera& camera) {
   if (Post_HasClouds()) PaleFog(r.above);
 
   // In a world with a sky the range of the weather counts. What the renderer says may be the fog of a house that has just been drawn
-  if (sky->resultFogFar > sky->resultFogNear + 100) { r.sea[1] = sky->resultFogNear; r.sea[2] = sky->resultFogFar; }
+  if (sky->resultFogFar > sky->resultFogNear + 100) {
+    r.sea[1] = sky->resultFogNear;
+    r.sea[2] = sky->resultFogFar;
+  }
 
   // a wet ground needs a minute of rain, and four minutes to dry
   static const bool dry = GetEnvironmentVariableA("ZVISUALS_DRY", nullptr, 0) > 0;
   // for tests: ZVISUALS_RAIN = how hard it rains, in percent
-  static const int testRain = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_RAIN", v, sizeof(v)) > 0 ? atoi(v) : -1; }();
+  static const int testRain = [] {
+    char v[8] = {};
+    return GetEnvironmentVariableA("ZVISUALS_RAIN", v, sizeof(v)) > 0 ? atoi(v) : -1;
+  }();
   const float rain = testRain >= 0 ? testRain / 100.0f : dry ? 0 : std::clamp(sky->rainFX.outdoorRainFXWeight, 0.0f, 1.0f);
   // (nobody who changes the weather by hand wants to wait for that)
   const float soaked = wet.To(rain > 0.1f ? 1.0f : 0.0f, g_weather ? 6.0f : rain > 0.1f ? 60.0f : 240.0f, passed);
@@ -563,7 +652,10 @@ Place PlaceNow(zCCamera& camera) {
   r.sea[3] = Scene_Sea();
   r.hour = hour;
   r.clouds[0] = Post_HasClouds() && !IsDark(sky) ? std::min(g_set.clouds, 1.0f) : 0;
-  if (Post_HasStorm() && !IsDark(sky)) { const float s = std::min(rain / 0.5f, 1.0f); r.clouds[0] = s * s * (3 - 2 * s) * std::min(g_set.clouds, 1.0f); }
+  if (Post_HasStorm() && !IsDark(sky)) {
+    const float s = std::min(rain / 0.5f, 1.0f);
+    r.clouds[0] = s * s * (3 - 2 * s) * std::min(g_set.clouds, 1.0f);
+  }
   r.clouds[1] = rain;
   // the wind blows harder when it rains
   static double blown = 0;
@@ -588,9 +680,13 @@ Place PlaceNow(zCCamera& camera) {
   r.rain[3] = open;
   // for tests: ZVISUALS_WET = wet ground, ZVISUALS_TALK = somebody talks three meters away
   static const bool testWet = GetEnvironmentVariableA("ZVISUALS_WET", nullptr, 0) > 0, testTalk = GetEnvironmentVariableA("ZVISUALS_TALK", nullptr, 0) > 0;
-  if (testWet) { r.weather[1] = g_set.wet; r.rain[2] = 1; r.clouds[1] = 1; }
+  if (testWet) {
+    r.weather[1] = g_set.wet;
+    r.rain[2] = 1;
+    r.clouds[1] = 1;
+  }
   if (testTalk) r.weather[2] = 300;
   return r;
 }
 
-} // namespace ENGINE
+}  // namespace ENGINE

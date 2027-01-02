@@ -1,0 +1,35 @@
+# C++ and HLSL of this repository and of all plugins: cargo xtask fmt. The plugins have a copy for their editors, and cargo xtask lint compares it.
+# As in Rust here: 160 columns, and what is short stays in one line.
+BasedOnStyle: Google
+Language: Cpp
+Standard: c++20
+ColumnLimit: 160
+IndentWidth: 2
+AccessModifierOffset: -2
+IndentCaseLabels: true
+AllowShortBlocksOnASingleLine: Always
+AllowShortCaseLabelsOnASingleLine: true
+AllowShortEnumsOnASingleLine: true
+AllowShortFunctionsOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: AllIfsAndElse
+AllowShortLambdasOnASingleLine: All
+AllowShortLoopsOnASingleLine: true
+AlwaysBreakBeforeMultilineStrings: false
+BreakStringLiterals: false
+BreakTemplateDeclarations: No
+Cpp11BracedListStyle: false
+DerivePointerAlignment: false
+PointerAlignment: Left
+EmptyLineBeforeAccessModifier: Leave
+FixNamespaceComments: false
+# the order of the headers matters: the engine comes before Windows
+IncludeBlocks: Preserve
+SortIncludes: Never
+SortUsingDeclarations: Never
+KeepEmptyLines: { AtEndOfFile: false, AtStartOfBlock: false, AtStartOfFile: false }
+MaxEmptyLinesToKeep: 1
+PackConstructorInitializers: CurrentLine
+PenaltyReturnTypeOnItsOwnLine: 1000
+# comments are broken by hand
+ReflowComments: false
+SpacesBeforeTrailingComments: 2
