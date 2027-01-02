@@ -1457,6 +1457,15 @@ static void Meet(const std::vector<Skin>& skin) {
   if (at + 1 < count && past[at + 1].pose.size() == g_strikePose.size()) for (size_t n = 0; n < g_strikePose.size(); n++) for (int r = 0; r < 3; r++) for (int c = 0; c < 4; c++) g_strikePose[n].second[r][c] += (past[at + 1].pose[n].second[r][c] - g_strikePose[n].second[r][c]) * bestT;
   if (IsTest()) Log("TEST meet: %.0f ms ago the blade was %.0f cm from the skin, now it is %.0f, way %.2f %.2f %.2f", (now - past[at].at) * 1000, best, late, g_strike->move.x, g_strike->move.y, g_strike->move.z);
 }
+static void MakeRoom(Body& body) {
+  while (body.wounds.size() > kMost) {
+    // the smallest one makes room, never the newest: the marks of a long fight stay
+    size_t old = 0;
+    float least = 1e9f;
+    for (size_t k = 0; k + 1 < body.wounds.size(); k++) { const Wound& o = body.wounds[k]; const float much = o.kind == STUMP ? 1e8f : o.size * (0.2f + o.heavy) * o.left; if (much < least) { least = much; old = k; } }
+    body.wounds.erase(body.wounds.begin() + old);
+  }
+}
 static void Hurt(oCNpc* npc, int kind, V3 from, float share, float high, const Touch* touch = nullptr, bool deadly = false) {
   HurtTime time_;
   zCModel* model = npc->GetModel();
@@ -1686,13 +1695,7 @@ static void Hurt(oCNpc* npc, int kind, V3 from, float share, float high, const T
   { const Wound& o = open ? *open : w; g_struck = { o.bone, { o.at[0], o.at[1], o.at[2] } }; if (open) g_hitAt = Go(BoneOf(npc, model, o.bone), g_struck.at); }
   if (open) open->dents.insert(open->dents.end(), w.dents.begin(), w.dents.begin() + (open->dents.size() < 200 ? w.dents.size() : 0));
   else body.wounds.push_back(std::move(w));
-  while (body.wounds.size() > kMost) {
-    // the smallest one makes room, never the newest: the marks of a long fight stay
-    size_t old = 0;
-    float least = 1e9f;
-    for (size_t k = 0; k + 1 < body.wounds.size(); k++) { const Wound& o = body.wounds[k]; const float much = o.kind == STUMP ? 1e8f : o.size * (0.2f + o.heavy) * o.left; if (much < least) { least = much; old = k; } }
-    body.wounds.erase(body.wounds.begin() + old);
-  }
+  MakeRoom(body);
 }
 void Wounds_Test(oCNpc* npc, int kind, const float from[3], float high, float share) {
   char v[16] = {};
@@ -2663,6 +2666,8 @@ int Wounds_Begin(zCVob* vob, const Place& place, float (*out)[4], bool* dry, flo
     }
   } };
   if (IsTest()) { static int told = 0; if (told++ % 60 == 0 && told < 900) Log("TEST body: life %d of %d, healed %.2f, %d wounds", npc->GetAttribute(0), npc->GetAttribute(1), body.wounds.empty() ? 0.0f : body.wounds[0].left, (int)body.wounds.size()); }
+  // the stump of a limb and the wounds of a save come here without Hurt, and Post_Body has room for kMost
+  MakeRoom(body);
   int count = 0;
   const float strong = std::min(g_set.wounds, 1.5f);
   for (size_t i = 0; i < body.wounds.size();) {
