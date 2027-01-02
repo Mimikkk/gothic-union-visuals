@@ -1,0 +1,18 @@
+# Pictures of a place without and with the plugin: it changes between both by itself while ZVISUALS_TEST is set, which is the hour of the day
+#   cargo xtask play addons/gothic-union-visuals/tests/play/places.toml --game g1,g2,archolos --renderer dxvk,gd3d11
+# More places: "beam <waypoint>", "wait 420"
+plugins = ["visuals"]
+width = 1920
+height = 1080
+
+[[job]]
+name = "visuals-noon"
+steps = ["load 2", "wait 900", "quit"]
+env = { ZVISUALS_TEST = "12" }
+expect = ["zVisuals 0."]
+
+[[job]]
+name = "visuals-night"
+steps = ["load 2", "wait 900", "quit"]
+env = { ZVISUALS_TEST = "23" }
+expect = ["zVisuals 0."]

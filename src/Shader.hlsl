@@ -74,7 +74,7 @@ float4 MoverWay[8] : register(c216);
 float4 Frame : register(c71);
 // one pixel: how bright the picture is, as an eye that needs a moment to get used to it
 sampler Meter : register(s12);
-// the grain of surfaces (art/detail.py)
+// the grain of surfaces (cargo xtask texture)
 sampler DetailMap : register(s5);
 
 static const float3 kLight = float3(0.299, 0.587, 0.114);

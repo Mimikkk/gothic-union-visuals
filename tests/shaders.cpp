@@ -22,7 +22,9 @@ struct Job {
   int kind;  // of Source11, or -1 for Direct3D 9
 };
 // these are only there for Direct3D 9, see kPixelShaders and kVertexShaders in Post.cpp
-static const Job kOnly9[] = { { "PS_Relief", false, -1 }, { "PS_ReliefLit", false, -1 }, { "PS_Leaf", false, -1 }, { "VS_Plant", true, -1 }, { "VS_WorldLeaf", true, -1 } };
+static const Job kOnly9[] = {
+  { "PS_Relief", false, -1 }, { "PS_ReliefLit", false, -1 }, { "PS_Leaf", false, -1 }, { "VS_Plant", true, -1 }, { "VS_WorldLeaf", true, -1 }
+};
 
 int main(int argc, char** argv) {
   std::ifstream f(argc > 1 ? argv[1] : "src/Shader.hlsl", std::ios::binary);

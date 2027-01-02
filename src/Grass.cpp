@@ -1,6 +1,6 @@
 // Grass. Tufts stand wherever the ground has a picture of grass or of a forest floor. They take the tone of that picture and the light that
 // the world has there. They are drawn before the light of the shaders, so sun, shadows, lamps and fog work on them as on everything else.
-// Whoever walks through them bends them aside. The picture is painted by art\grass.py.
+// Whoever walks through them bends them aside. The picture is painted by cargo xtask texture.
 
 #include <Windows.h>
 #include <algorithm>

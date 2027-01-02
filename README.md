@@ -67,7 +67,16 @@ Tested with the GD3D11 of the Steam Workshop on an AMD card (RX 7900 XTX) and, b
 
 ## Build
 
-`. tools\common.ps1; Invoke-Build` for Archolos and Gothic II. For Gothic I run CMake with `-DENGINE=G1 -B build-g1` in a Visual Studio prompt for x86.
+Needs Visual Studio 2022 with *Desktop development with C++*, and [Rust](https://rustup.rs).
+
+```
+git clone --recurse-submodules https://github.com/Mimikkk/gothic-union-visuals.git
+cd gothic-union-visuals
+cargo xtask build
+cargo xtask install archolos     or g2, g1, or the folder of a game
+```
+
+The same commands for all my plugins: [gothic-union-root](https://github.com/Mimikkk/gothic-union-root).
 
 ## License
 

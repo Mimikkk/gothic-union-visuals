@@ -1,0 +1,17 @@
+# Lints, builds for every engine, runs the tests that need no game and makes the packages. Publishes nothing
+name: Build
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  plugin:
+    uses: Mimikkk/gothic-union-root/.github/workflows/addon.yml@master
+    with:
+      addon: visuals

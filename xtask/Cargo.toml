@@ -1,0 +1,11 @@
+# cargo xtask: the commands of https://github.com/Mimikkk/gothic-union-root for this plugin alone
+[workspace]
+
+[package]
+name = "visuals-xtask"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+xtask = { git = "https://github.com/Mimikkk/gothic-union-root" }
