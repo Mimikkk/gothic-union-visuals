@@ -6,6 +6,7 @@
 #include <Union/Hook.h>
 #include <d3d11_1.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <string>
 #include <unordered_map>
@@ -68,12 +69,16 @@ static Purpose PurposeOf(const void* code, size_t size) {
   }
   return OTHER;
 }
+// The device on which GD3D11 makes the shaders that are known: the one that draws the game. Others make one too, only to look at it, zInventory 0.1.1 for
+// example, and that came last
+static std::atomic<ID3D11Device*> g_draws{ nullptr };
 typedef HRESULT(WINAPI* CreatePsFn)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11PixelShader**);
 static CreatePsFn Hook_CreatePs = nullptr;
 static HRESULT WINAPI CreatePs_h(ID3D11Device* device, const void* code, SIZE_T size, ID3D11ClassLinkage* link, ID3D11PixelShader** out) {
   const HRESULT hr = Hook_CreatePs(device, code, size, link, out);
   if (SUCCEEDED(hr) && out && *out && !Device11::Busy()) {
     const Purpose what = PurposeOf(code, size);
+    if (what != OTHER) g_draws = device;
     EnterCriticalSection(&g_lock);
     if (what != OTHER) g_purpose[*out] = what;
     else g_purpose.erase(*out);
@@ -88,6 +93,7 @@ static HRESULT WINAPI CreateVs_h(ID3D11Device* device, const void* code, SIZE_T 
   const HRESULT hr = Hook_CreateVs(device, code, size, link, out);
   if (SUCCEEDED(hr) && out && *out && !Device11::Busy()) {
     const Purpose what = PurposeOf(code, size);
+    if (what != OTHER) g_draws = device;
     EnterCriticalSection(&g_lock);
     if (what == BODY_VS || what == NODE_VS) g_purpose[*out] = what;
     else g_purpose.erase(*out);
@@ -627,11 +633,16 @@ static void Attach() {
 typedef HRESULT(WINAPI* CreateDeviceFn)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*, UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*,
                                         ID3D11DeviceContext**);
 static CreateDeviceFn Hook_CreateDevice = nullptr;
-static void Found(ID3D11Device* device) {
-  if (!device || g_device) return;
+static void Take(ID3D11Device* device) {
+  Drop(g_context);
+  Drop(g_device);
   g_device = device;
   g_device->AddRef();
   g_device->GetImmediateContext(&g_context);
+}
+static void Found(ID3D11Device* device) {
+  if (!device || g_device) return;
+  Take(device);
   Hook_CreateVs = *Union::CreateHook((*(void***)device)[12], &CreateVs_h, Union::HookType::Hook_Detours);
   Hook_CreatePs = *Union::CreateHook((*(void***)device)[15], &CreatePs_h, Union::HookType::Hook_Detours);
 }
@@ -680,15 +691,10 @@ static HRESULT WINAPI CreateDevice_h(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE
     hr = Hook_CreateDevice(a, t, m, f & ~D3D11_CREATE_DEVICE_DEBUG, l, n, v, d, got, c);
     Log("GD3D11: no debugging (%08lX)", hr);
   }
-  // the last one counts: a device may be made only to see what the card can do
-  if (SUCCEEDED(hr) && d && *d) {
-    if (g_device) {
-      Drop(g_context);
-      Drop(g_device);
-      g_device = *d;
-      g_device->AddRef();
-      g_device->GetImmediateContext(&g_context);
-    } else Found(*d);
+  // the last one counts, until one of them is at work: a device may be made only to see what the card can do
+  if (SUCCEEDED(hr) && d && *d && !g_draws) {
+    if (g_device) Take(*d);
+    else Found(*d);
   }
   return hr;
 }
@@ -707,6 +713,7 @@ IDirect3DDevice9* Post11_Device() {
   if (GetEnvironmentVariableA("ZVISUALS_TRACE11", v, sizeof(v)) > 0) g_trace = atoi(v);
   // for tests: 1 = no materials, 2 = none with holes, 3 = only those, 4 = no bodies
   if (GetEnvironmentVariableA("ZVISUALS_NOSWAP11", v, sizeof(v)) > 0) g_swapOff = atoi(v);
+  if (ID3D11Device* const draws = g_draws; draws && draws != g_device) Take(draws);
   if (!g_device) {
     Log("GD3D11: its device was made before this plugin came, no shader");
     return nullptr;
@@ -777,7 +784,8 @@ void Post11_End() {
   static int told = 0;
   if (told < 3 && g_frame > 60) {
     told++;
-    Log("GD3D11 picture %u: solid %d, light %d, end %d", g_frame, g_solidDone, g_earlyDone, g_lateDone);
+    Log("GD3D11 picture %u: solid %d, light %d, end %d%s", g_frame, g_solidDone, g_earlyDone, g_lateDone,
+        told == 3 && !g_solidDone && !g_lateDone ? " !!! nothing of this plugin can be seen" : "");
   }
   for (auto*& t : g_solid) Drop(t);
   Drop(g_picture);
