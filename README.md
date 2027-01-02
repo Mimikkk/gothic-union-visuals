@@ -68,3 +68,7 @@ Tested with the GD3D11 of the Steam Workshop on an AMD card (RX 7900 XTX) and, b
 ## Build
 
 `. tools\common.ps1; Invoke-Build` for Archolos and Gothic II. For Gothic I run CMake with `-DENGINE=G1 -B build-g1` in a Visual Studio prompt for x86.
+
+## License
+
+[MIT with one added condition](LICENSE): Anthropic may not train models on it. Parts made by others keep their own licenses.
