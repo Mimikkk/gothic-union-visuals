@@ -1,4 +1,5 @@
 #pragma once
+#include <emmintrin.h>
 // Triangles that are worked out for each picture: small things on the ground, animals, what flies away from a blow. See VS_Clutter and PS_Clutter
 
 #include <Windows.h>
@@ -15,7 +16,10 @@ namespace ENGINE {
   // what: place on the leaf, kind, a number of its own. tone: color, alpha: how much light there is
   struct ClutterPoint { float x, y, z; DWORD turned, what, tone; };
 
-  inline DWORD Pack4(float x, float y, float z, float w) { auto b = [](float v) { return (DWORD)(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.01f); }; return b(w) << 24 | b(x) << 16 | b(y) << 8 | b(z); }
+  inline DWORD Pack4(float x, float y, float z, float w) {
+    const __m128i v = _mm_cvttps_epi32(_mm_add_ps(_mm_mul_ps(_mm_min_ps(_mm_max_ps(_mm_set_ps(w, x, y, z), _mm_setzero_ps()), _mm_set1_ps(1)), _mm_set1_ps(255)), _mm_set1_ps(0.01f))), s = _mm_packs_epi32(v, v);
+    return (DWORD)_mm_cvtsi128_si32(_mm_packus_epi16(s, s));
+  }
   struct P3 { float x, y, z; };
   inline P3 operator+(P3 a, P3 b) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
   inline P3 operator-(P3 a, P3 b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }

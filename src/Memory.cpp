@@ -156,6 +156,9 @@ void Memory_Start() {
   if (const HANDLE h = CreateThread(nullptr, 64 << 10, Watcher, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr)) { SetThreadPriority(h, THREAD_PRIORITY_LOWEST); CloseHandle(h); }
 }
 
+// what is not needed right now goes sooner
+bool Memory_Scarce() { return g_freeAll < 700; }
+
 // One large piece less is no harm as long as several of the driver (32 MB) still fit. Without that, there was no grass after a start that had to compile the shaders
 bool Memory_Tight() { return g_largest < 64 && g_pieces < 3; }
 

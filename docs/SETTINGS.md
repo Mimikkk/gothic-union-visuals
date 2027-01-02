@@ -61,6 +61,8 @@ In the game: **F7**. In a file: `System\Gothic.ini`, section `[VISUALS]`, after 
 | `Parry` | 1 = blades lock for a moment in a parry, and steel throws sparks. Off at first (0) |
 | `Shader` | 0 = only the light of the night |
 | `DriverThreads` | Only GD3D11. 1 = the driver of the graphics card may use threads of its own, 0 = it may not. Without this entry NVIDIA gets 1, which is a lot faster there, and all other cards 0, because AMD needs that |
+| `PanelLanguage` | Language of the panel. -1 = as the game speaks, 0 = English, 1 = Polish |
+| `PanelCosts` | 1 = the costs of a picture stand next to the settings, 0 = only a button for them |
 
 ## Presets
 

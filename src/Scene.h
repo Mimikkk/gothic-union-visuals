@@ -1,5 +1,5 @@
 #pragma once
-#define ZV_VERSION "0.14.2"
+#define ZV_VERSION "0.15.0"
 #include "Engine.h"
 // The world as plain triangles, for things that the renderer of the game cannot do: shadows and grass. Scene.cpp reads the game,
 // Shadow.cpp draws, and neither knows the headers of the other
@@ -22,6 +22,7 @@ namespace ENGINE {
   unsigned Scene_Known();
   // height of the sea: where most of the water is
   float Scene_Sea();
+  float Scene_SeaNear(const float at[3]);
   // for tests: the nearest place where land goes below the sea, and the direction to the water
   bool Scene_Shore(const float near_[3], float at[3], float out[2]);
   // the triangles of one cell. Three points each
@@ -102,7 +103,8 @@ namespace ENGINE {
   bool Scene_InWorld(const void* picture);
   // height of the nearest lake, -1e6 = there is none within some 35 m. sea: how far the sea is
   float Scene_Lake(const float at[3], float sea, float* seaAway, float* lakeAway);
-  // Where even water of these two heights lies around a place, in steps of kWetStep cm: 255 = there or close by, 0 = far from it. False: as before
+  // Where even water of these two heights lies around a place, in steps of kWetStep cm: 255 = there or close by, 0 = far from it. False: as before.
+  // Four numbers: sea, lake, and both once more for the ground that their waves can reach
   const int kWetSize = 128;
   const float kWetStep = 100;
   bool Scene_WetMap(const float at[3], float sea, float lake, unsigned char* out, float corner[2]);
@@ -111,6 +113,9 @@ namespace ENGINE {
   // is this water that falls
   bool Scene_IsFall(void* polygon);
   bool Scene_IsSplash(void* polygon);
+// what does not change in a polygon that the game draws as water. kind: 0 = no water, 1 = a lake, a pond or a river, 2 = the sea. Worked out once for each world
+struct WaterPolygon { const void* polygon; unsigned char kind, falls, flat; float lo[2], hi[2], y; };
+const WaterPolygon& Scene_Water(void* polygon);
   // who treads on it: the nearest people and animals, place and radius. Returns how many
   // speed: 0 = stands, 1 = runs
   int Scene_Feet(const float eye[3], float out[8][4], float speed[8]);

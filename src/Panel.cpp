@@ -13,6 +13,8 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "Life.h"
+#include "Profile.h"
 #include "Scene.h"
 #include "Traces.h"
 #include "Visuals.h"
@@ -119,10 +121,34 @@ static const Entry kEntries[] = {
 #undef F
 static constexpr int kCount = sizeof(kEntries) / sizeof(kEntries[0]);
 
-// Polish on a Polish Windows, and also in Poland with an English one. The button in the window changes it
+// The language of the scripts of the game. They are the only place where every translation and every mod say what they speak: words that only one language has
+bool Polish() {
+  static int pl = -1;
+  if (pl >= 0) return pl != 0;
+  char forced[8] = {};
+  if (GetEnvironmentVariableA("ZVISUALS_LANGUAGE", forced, sizeof(forced))) return (pl = !_stricmp(forced, "pl")) != 0;
+  if (!parser || parser->symtab.table.GetNum() < 100) return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_POLISH;
+  int polish = 0, other = 0;
+  auto& table = parser->symtab.table;
+  for (int i = 0; i < table.GetNum(); i++) {
+    zCPar_Symbol* s = table[i];
+    if (!s || s->type != zPAR_TYPE_STRING || !s->stringdata) continue;
+    for (int k = 0; k < (int)s->ele; k++) {
+      const char* text = s->stringdata[k].ToChar();
+      if (!text) continue;
+      // code page 1250: with the letters that Polish has
+      for (const char* word : { " si\xEA", " nie ", " jest " }) polish += strstr(text, word) != nullptr;
+      for (const char* word : { " the ", " you ", " nicht ", " ist ", " der ", " \xED\xE5 ", " non ", " es " }) other += strstr(text, word) != nullptr;
+    }
+  }
+  pl = polish > other;
+  Log("language: %s (%d to %d)", pl ? "Polish" : "English", polish, other);
+  return pl != 0;
+}
+// as the game speaks. The button in the window changes it: PanelLanguage = -1 as the game, 0 English, 1 Polish
 static int g_language = -1;
 static int Language() {
-  if (g_language < 0) g_language = zoptions->ReadInt(zSTRING("VISUALS"), "PanelPolish", PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_POLISH || GetUserGeoID(GEOCLASS_NATION) == 191) ? 1 : 0;
+  if (g_language < 0) { const int chosen = zoptions->ReadInt(zSTRING("VISUALS"), "PanelLanguage", -1); g_language = chosen < 0 ? Polish() : chosen > 0; }
   return g_language;
 }
 static const wchar_t* Say(const wchar_t* en, const wchar_t* pl) { return Language() ? pl : en; }
@@ -152,7 +178,7 @@ static bool MakeAtlas(float scale) {
   for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) ((DWORD*)bits)[y * g_side + x] = 0xFFFFFF;
   std::wstring all;
   for (wchar_t c = 32; c < 127; c++) all += c;
-  all += L"ąćęłńóśźżĄĆĘŁŃÓŚŹŻ";
+  all += L"ąćęłńóśźżĄĆĘŁŃÓŚŹŻ„”±";
   std::wstring names;
   int x = 12, y = 1;
   bool fits = true;
@@ -318,6 +344,8 @@ static float g_last[kCount];
 static const int kBar = 1000;
 
 static bool Test() { static const bool test = GetEnvironmentVariableA("ZVISUALS_PANEL", nullptr, 0) > 0; return test; }
+// for tests: ZVISUALS_COSTS=n (-1: only the parts) opens the panel, waits for the mean, measures every setting n times, writes all of it into the log and closes
+static int CostTest() { static const int rounds = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_COSTS", v, sizeof(v)) > 0 ? atoi(v) : 0; }(); return rounds; }
 
 // ---- the clock. While it is moved only the light follows. The people get their daily routine for the new hour when the window closes, because
 // that takes a moment
@@ -493,9 +521,94 @@ static void Save() {
   if (changed) g_before = g_wanted;
 }
 
+// ================================================================ what it costs
+// ---- each setting by itself: a few pictures without it, between pictures with it. So also those count that are only a part of a large shader or of the
+// drawing of the game. It goes on until somebody stops it, and gets more exact with each round
+static const int kSkip = 7, kEach = 22;
+struct CostOf { double gpu = 0, cpu = 0; int n = 0; };
+static CostOf g_costOf[kCount], g_costOfAll;
+// how much two measurements of the same differ
+static double g_noiseSum[2] = {};
+static int g_noiseCount = 0;
+static bool g_probing = false, g_costsShown = true, g_costsBySetting = false;
+static int g_phase = 0, g_phaseFrame = 0, g_rounds = 0;
+static std::vector<int> g_steps;
+// what was off in which phase, and what was measured in it
+static std::unordered_map<int, int> g_phaseOf;
+static std::unordered_map<int, std::pair<std::vector<float>, std::vector<float>>> g_samples;
+static bool CanProbe(int i) {
+  const Entry& e = kEntries[i];
+  if (!e.key || !e.value || g_wanted.*e.value <= 0) return false;
+  // these would build everything anew, or cost nothing
+  for (float Settings::* v : { &Settings::scale, &Settings::grassFar, &Settings::night }) if (e.value == v) return false;
+  return true;
+}
+static void ProbeEnd() { g_probing = false; g_samples.clear(); g_phaseOf.clear(); g_lifeRests = false; Profile_Tag(0); Profile_Probes().clear(); }
+static void ProbeBegin() {
+  ProbeEnd();
+  for (CostOf& c : g_costOf) c = {};
+  g_costOfAll = {};
+  g_noiseSum[0] = g_noiseSum[1] = g_noiseCount = 0;
+  g_steps = { -1 };
+  for (int i = 0; i < kCount; i++) if (CanProbe(i)) g_steps.push_back(i);
+  g_phase = g_phaseFrame = g_rounds = 0;
+  g_probing = true;
+}
+// Something else may use the graphics card at the same time, and that only ever adds: the quicker ones tell the truth
+static float Typical(std::vector<float> v) { if (v.empty()) return 0; std::sort(v.begin(), v.end()); const size_t n = std::max<size_t>(v.size() * 2 / 5, 1); float sum = 0; for (size_t i = 0; i < n; i++) sum += v[i]; return sum / n; }
+static void ProbeCollect() {
+  for (const Probe& p : Profile_Probes()) {
+    auto& s = g_samples[p.tag];
+    s.first.push_back(p.gpu);
+    s.second.push_back(p.cpu);
+    // the phases have the numbers 1, 2, 3...; the odd ones have everything. One is done when the next but one after it begins to come in
+    const int off = p.tag - 2;
+    if (off < 2 || off % 2 || !g_samples.count(off) || !g_samples.count(off - 1) || !g_samples.count(off + 1)) continue;
+    auto& without = g_samples[off], & before = g_samples[off - 1], & after = g_samples[off + 1];
+    CostOf& to = g_phaseOf[off] < 0 ? g_costOfAll : g_costOf[g_phaseOf[off]];
+    const float g[3] = { Typical(before.first), Typical(after.first), Typical(without.first) }, p_[3] = { Typical(before.second), Typical(after.second), Typical(without.second) };
+    to.gpu += (g[0] + g[1]) / 2 - g[2];
+    to.cpu += (p_[0] + p_[1]) / 2 - p_[2];
+    g_noiseSum[0] += fabsf(g[0] - g[1]); g_noiseSum[1] += fabsf(p_[0] - p_[1]); g_noiseCount++;
+    to.n++;
+    g_samples.erase(off - 1);
+    g_samples.erase(off);
+    g_phaseOf.erase(off);
+  }
+  Profile_Probes().clear();
+}
+bool Panel_Probe() {
+  g_lifeRests = false;
+  if (!g_probing) return false;
+  ProbeCollect();
+  if (++g_phaseFrame > kSkip + kEach) { g_phaseFrame = 1; g_phase++; if (g_phase % (2 * (int)g_steps.size()) == 0) g_rounds++; }
+  Profile_Tag(g_phaseFrame > kSkip ? g_phase + 1 : 0);
+  if (g_phase % 2 == 0) return false;
+  const int step = g_steps[g_phase / 2 % g_steps.size()];
+  g_phaseOf[g_phase + 1] = step;
+  if (step < 0) return true;
+  // they would be gone afterwards, so they only rest
+  if (kEntries[step].value == &Settings::life) g_lifeRests = true;
+  else g_set.*kEntries[step].value = 0;
+  return false;
+}
+static void CostsToLog() {
+  const Costs& c = Profile_Costs();
+  if (c.pictures < 30) return;
+  float gpu[2] = {}, cpu[2] = {};
+  for (int i = 0; i < COSTS; i++) if (Cost_Counts(i)) { gpu[!Cost_Game(i)] += c.row[i].gpuMean; cpu[!Cost_Game(i)] += c.row[i].cpuMean; }
+  Log("COSTS of %d pictures, %.2f ms each. Graphics card: game %.2f, zVisuals %.2f ms. Processor: game %.2f, zVisuals %.2f ms", c.pictures, c.pictureMean, gpu[0], gpu[1], cpu[0], cpu[1]);
+  for (int i = 0; i < COSTS; i++) if (c.row[i].gpuMean > 0.0005f || c.row[i].cpuMean > 0.0005f) Log("COSTS %-32s gpu %6.3f  cpu %6.3f ms", Plain(kCosts[i].name[0]).c_str(), c.row[i].gpuMean, c.row[i].cpuMean);
+  if (g_costOfAll.n) Log("COSTS without zVisuals: gpu %6.3f  cpu %6.3f ms less", g_costOfAll.gpu / g_costOfAll.n, g_costOfAll.cpu / g_costOfAll.n);
+  for (int i = 0; i < kCount; i++) if (g_costOf[i].n) Log("COSTS without %-18s gpu %6.3f  cpu %6.3f ms less (%d)", kEntries[i].key, g_costOf[i].gpu / g_costOf[i].n, g_costOf[i].cpu / g_costOf[i].n, g_costOf[i].n);
+}
+
 static void Close(bool unpause) {
   if (!g_open) return;
   g_open = false;
+  if (g_probing) ProbeEnd();
+  CostsToLog();
+  Profile_Watch(false);
   g_drag = -1;
   if (unpause && g_paused && ogame) ogame->Unpause();
   if (ogame) ogame->SetShowPlayerStatus(g_bars);
@@ -551,6 +664,8 @@ static void Open() {
   g_minutesBefore = g_minutesOpened = Minutes();
   g_weatherBefore = Weather();
   g_openedAt = GetTickCount64();
+  g_costsShown = zoptions->ReadInt(zSTRING("VISUALS"), "PanelCosts", 1) != 0;
+  Profile_Watch(true);
   g_open = true;
 }
 
@@ -559,6 +674,133 @@ static bool Button(float x, float y, float w, float h, const wchar_t* text) {
   Box(x, y, w, h, over ? 0xFF6E5A34 : 0xFF3A3228);
   Write(x + (w - Wide(text, 0)) / 2, y + (h - g_fonts[0].high) / 2, text, 0, 0xFFF0E6D2);
   return over && g_clicked;
+}
+
+static std::wstring Number(double value, int digits = 2) {
+  wchar_t text[32];
+  swprintf(text, 32, L"%.*f", digits, value);
+  if (Language()) for (wchar_t* c = text; *c; c++) if (*c == L'.') *c = L',';
+  // no -0,00
+  return text[0] == L'-' && std::all_of(text + 1, text + wcslen(text), [](wchar_t c) { return c == L'0' || c == L',' || c == L'.'; }) ? text + 1 : text;
+}
+static void DrawCosts(float s) {
+  static const DWORD kGold = 0xFFC9A050, kGray = 0xFF7B7468, kBlue = 0xFF5F86A8, kBright = 0xFFF0E6D2, kTitle = 0xFFF2D9A0, kPale = 0xFF9C917E;
+  const float left = 16 * s + 500 * s, W = std::min(590 * s, zrenderer->vid_xdim - left - 32 * s), pad = 14 * s, Y = 16 * s, row = 20 * s, head = 40 * s;
+  if (W < 300 * s) return;
+  if (!g_costsShown) { if (Button(zrenderer->vid_xdim - 16 * s - 150 * s, Y, 150 * s, 28 * s, Say(L"Show costs", L"Pokaż koszty"))) { g_costsShown = true; zoptions->WriteInt(zSTRING("VISUALS"), "PanelCosts", 1, 0); } return; }
+  const float X = zrenderer->vid_xdim - 16 * s - W;
+  const Costs& c = Profile_Costs();
+  const int L = Language();
+
+  // the order changes once in a second, so that it can be read
+  struct Line { int what; double gpu, gpuMean, cpu, cpuMean; bool game; };
+  static std::vector<int> order[2];
+  static ULONGLONG sorted = 0;
+  float gpu[2] = {}, cpu[2] = {}, gpuNow[2] = {}, cpuNow[2] = {};
+  for (int i = 0; i < COSTS; i++) if (Cost_Counts(i)) { const int ours = !Cost_Game(i); gpu[ours] += c.row[i].gpuMean; cpu[ours] += c.row[i].cpuMean; gpuNow[ours] += c.row[i].gpu; cpuNow[ours] += c.row[i].cpu; }
+  const double allGpu = std::max(gpu[0] + gpu[1], 0.001f), allCpu = std::max(cpu[0] + cpu[1], 0.001f);
+  if (GetTickCount64() - sorted > 1000 || (c.pictures < 30 && !order[0].empty() && order[0].size() < 5)) {
+    sorted = GetTickCount64();
+    for (auto& o : order) o.clear();
+    for (int i = 0; i < COSTS; i++) if (Cost_Counts(i) && (c.row[i].gpuMean >= 0.005f || c.row[i].cpuMean >= 0.005f)) order[0].push_back(i);
+    std::sort(order[0].begin(), order[0].end(), [&](int a, int b) { return c.row[a].gpuMean + c.row[a].cpuMean > c.row[b].gpuMean + c.row[b].cpuMean; });
+    for (int i = 0; i < kCount; i++) if (g_costOf[i].n) order[1].push_back(i);
+    std::sort(order[1].begin(), order[1].end(), [&](int a, int b) { return (g_costOf[a].gpu + g_costOf[a].cpu) / g_costOf[a].n > (g_costOf[b].gpu + g_costOf[b].cpu) / g_costOf[b].n; });
+  }
+  const std::vector<int>& lines = order[g_costsBySetting];
+  const float above = head + 134 * s, below = 56 * s;
+  const int room = std::max((int)((zrenderer->vid_ydim - 32 * s - above - below) / row), 1), shown = std::min((int)lines.size(), room);
+  const float tall = above + std::max(shown, g_costsBySetting ? 6 : 12) * row + below;
+  Box(X - 1, Y - 1, W + 2, tall + 2, 0xFF6E5A34);
+  Box(X, Y, W, tall, 0xE6181512);
+  Box(X, Y, W, head, 0xFF2A241C);
+  const auto middle = [&](float y, float h) { return y + (h - g_fonts[0].high) / 2; };
+  const auto right = [&](float x, float y, const std::wstring& text, DWORD color) { Write(x - Wide(text, 0), y, text, 0, color); };
+  Write(X + pad, Y + (head - g_fonts[1].high) / 2, Say(L"Costs of a picture", L"Koszty klatki"), 1, kTitle);
+  const float hideW = 60 * s, tabW = 118 * s;
+  float at = X + W - pad - hideW;
+  if (Button(at, Y + 8 * s, hideW, head - 16 * s, Say(L"Hide", L"Ukryj"))) { g_costsShown = false; zoptions->WriteInt(zSTRING("VISUALS"), "PanelCosts", 0, 0); }
+  for (int tab = 1; tab >= 0; tab--) {
+    at -= tabW + 6 * s;
+    if (Button(at, Y + 8 * s, tabW, head - 16 * s, tab ? Say(L"By setting", L"Ustawienia") : Say(L"By part", L"Części obrazu"))) { g_costsBySetting = tab; if (tab && !g_probing && !g_costOfAll.n) ProbeBegin(); }
+    if (g_costsBySetting == (tab != 0)) Box(at, Y + head - 10 * s, tabW, 2 * s, kTitle);
+  }
+
+  // the whole picture: how much of it each of the two works
+  float y = Y + head + 8 * s;
+  Write(X + pad, y, Number(c.picture > 0 ? 1000 / c.picture : 0, 0) + Say(L" pictures per second", L" kl./s") + L"   (" + Number(c.picture, 1) + L" ms)", 1, kBright);
+  right(X + W - pad, y, std::wstring(Say(L"mean ", L"średnio ")) + Number(c.pictureMean > 0 ? 1000 / c.pictureMean : 0, 0) + Say(L", of ", L", z ") + std::to_wstring(c.pictures) + Say(L" pictures", L" klatek"), kPale);
+  y += 26 * s;
+  const float* const now[2] = { gpuNow, cpuNow }, * const mean[2] = { gpu, cpu };
+  for (int k = 0; k < 2; k++) {
+    const float whole = std::max(c.pictureMean, mean[k][0] + mean[k][1]), barX = X + pad + 118 * s, barW = W - 2 * pad - 118 * s;
+    Write(X + pad, y, k ? Say(L"Processor", L"Procesor") : Say(L"Graphics card", L"Karta graficzna"), 0, kBright);
+    Box(barX, y + 3 * s, barW, 13 * s, 0xFF2A241C);
+    if (whole > 0) { Box(barX, y + 3 * s, barW * mean[k][0] / whole, 13 * s, kGray); Box(barX + barW * mean[k][0] / whole, y + 3 * s, barW * mean[k][1] / whole, 13 * s, k ? kBlue : kGold); }
+    const float sum = std::max(mean[k][0] + mean[k][1], 0.001f);
+    const std::wstring text = std::wstring(Say(L"game ", L"gra ")) + Number(mean[k][0]) + L"   zVisuals " + Number(mean[k][1]) + L" ms = " + Number(mean[k][1] / sum * 100, 0) + Say(L"% of the work, now ", L"% pracy, teraz ") + Number(now[k][1]) + L" ms";
+    Write(barX, y + 18 * s, text, 0, kPale);
+    y += 40 * s;
+  }
+  Box(X + pad, y, W - 2 * pad, 1, 0xFF4A3F2C);
+  y += 2 * s;
+  // the columns
+  const float each = 56 * s, last = X + W - pad;
+  const auto column = [&](int i) { return last - (5 - i) * each; };
+  const DWORD blue = 0xFF9DBAD2;
+  if (!g_costsBySetting) {
+    const wchar_t* const titles[6] = { L"GPU", Say(L"mean", L"średnio"), L"%", L"CPU", Say(L"mean", L"średnio"), L"%" };
+    for (int i = 0; i < 6; i++) right(column(i), y, titles[i], i < 3 ? kTitle : blue);
+  }
+  else {
+    const wchar_t* const titles[4] = { L"GPU", L"%", L"CPU", L"%" };
+    for (int i = 0; i < 4; i++) right(column(i + 2), y, titles[i], i < 2 ? kTitle : blue);
+    Write(X + pad, y, Say(L"less work without it", L"o tyle mniej pracy bez niego"), 0, kPale);
+  }
+  y += row + 2 * s;
+  const float firstY = y;
+  for (int i = 0; i < shown; i++, y += row) {
+    const int what = lines[i];
+    const bool setting = g_costsBySetting, game = !setting && Cost_Game(what);
+    const double g = setting ? g_costOf[what].gpu / g_costOf[what].n : c.row[what].gpuMean, p = setting ? g_costOf[what].cpu / g_costOf[what].n : c.row[what].cpuMean;
+    const float full = W - 2 * pad + 8 * s;
+    Box(X + pad - 4 * s, y + s, full * (float)std::clamp(g / allGpu, 0.0, 1.0), row - 5 * s, game ? 0x407B7468 : 0x50C9A050);
+    Box(X + pad - 4 * s, y + row - 4 * s, full * (float)std::clamp(p / allCpu, 0.0, 1.0), 2 * s, 0xB05F86A8);
+    const float t = middle(y, row - 3 * s);
+    const DWORD color = game || (setting && g_noiseCount && fabs(g) < g_noiseSum[0] / g_noiseCount / sqrt((double)g_costOf[what].n) && fabs(p) < g_noiseSum[1] / g_noiseCount / sqrt((double)g_costOf[what].n)) ? kPale : kBright;
+    if (setting) {
+      const bool over = g_x >= X && g_x < X + W && g_y >= y && g_y < y + row;
+      if (over) { Box(X + pad - 4 * s, y, full, row - s, 0x30FFFFFF); if (g_clicked) { g_chosen = what; g_byKeys = true; } }
+      Write(X + pad, t, kEntries[what].name[L], 0, color);
+      right(column(2), t, Number(g), color); right(column(3), t, Number(g / allGpu * 100, 1), kTitle);
+      right(column(4), t, Number(p), color); right(column(5), t, Number(p / allCpu * 100, 1), blue);
+      continue;
+    }
+    Write(X + pad, t, kCosts[what].name[L], 0, color);
+    right(column(0), t, Number(c.row[what].gpu), color); right(column(1), t, Number(g), color); right(column(2), t, Number(g / allGpu * 100, 1), kTitle);
+    right(column(3), t, Number(c.row[what].cpu), color); right(column(4), t, Number(p), color); right(column(5), t, Number(p / allCpu * 100, 1), blue);
+  }
+
+  y = Y + tall - below + 10 * s;
+  Box(X + pad, y - 3 * s, W - 2 * pad, 1, 0xFF4A3F2C);
+  if (!g_costsBySetting) {
+    Write(X + pad, y, Say(L"Relief, materials and the like are drawn together with the world of the game.", L"Wypukłość, materiały itp. rysują się razem ze światem gry."), 0, kPale);
+    Write(X + pad, y + 19 * s, Say(L"\"By setting\" shows each of them alone. The mean begins again after a change.", L"„Ustawienia” pokażą każde osobno. Po zmianie ustawień średnia liczy się od nowa."), 0, kPale);
+    if (c.pictures == 0) Write(X + pad, firstY, Say(L"Measuring...", L"Mierzę..."), 0, kBright);
+    return;
+  }
+  const float bw = 150 * s;
+  if (Button(X + W - pad - bw, y + 4 * s, bw, 28 * s, g_probing ? Say(L"Stop", L"Zatrzymaj") : Say(L"Measure again", L"Zmierz ponownie"))) { if (g_probing) ProbeEnd(); else ProbeBegin(); }
+  std::wstring told = g_costOfAll.n ? std::wstring(Say(L"All of zVisuals: ", L"Całe zVisuals: ")) + L"GPU " + Number(g_costOfAll.gpu / g_costOfAll.n) + L", CPU " + Number(g_costOfAll.cpu / g_costOfAll.n) + L" ms   \u00B1" + Number(g_noiseSum[0] / std::max(g_noiseCount, 1) / sqrt((double)g_costOfAll.n)) : std::wstring(Say(L"Switches one effect off after the other", L"Wyłącza na chwilę jeden efekt po drugim"));
+  Write(X + pad, y, told, 0, kBright);
+  if (g_probing) {
+    const int count = 2 * (int)g_steps.size(), in = g_phase % count;
+    Write(X + pad, y + 19 * s, std::wstring(Say(L"Round ", L"Runda ")) + std::to_wstring(g_rounds + 1) + L":", 0, kPale);
+    const float from = X + pad + 80 * s, wide = W - 2 * pad - bw - 100 * s;
+    Box(from, y + 26 * s, wide, 5 * s, 0xFF3A3228);
+    Box(from, y + 26 * s, wide * in / count, 5 * s, kGold);
+  }
+  else Write(X + pad, y + 19 * s, Say(L"Click a line to find its slider", L"Kliknięcie wiersza pokazuje jego suwak"), 0, kPale);
 }
 
 static void Draw() {
@@ -572,7 +814,7 @@ static void Draw() {
   Write(X + pad, Y + (head - g_fonts[1].high) / 2, Say(L"zVisuals - settings", L"zVisuals - ustawienia"), 1, 0xFFF2D9A0);
   const wchar_t* keys = Say(L"F7 closes, F8 compares", L"F7 zamyka, F8 porównuje");
   const float flagW = 34 * s;
-  if (Button(X + W - pad - flagW, Y + 8 * s, flagW, head - 16 * s, Language() ? L"EN" : L"PL")) { g_language = !Language(); zoptions->WriteInt(zSTRING("VISUALS"), "PanelPolish", g_language, 0); }
+  if (Button(X + W - pad - flagW, Y + 8 * s, flagW, head - 16 * s, Language() ? L"EN" : L"PL")) { g_language = !Language(); zoptions->WriteInt(zSTRING("VISUALS"), "PanelLanguage", g_language, 0); }
   Write(X + W - pad - flagW - 10 * s - Wide(keys, 0), Y + (head - g_fonts[0].high) / 2, keys, 0, 0xFF9C917E);
 
   // the list: only whole rows are shown
@@ -681,11 +923,13 @@ static void Draw() {
   if (kEntries[g_chosen].file && !g_told.empty()) hint = g_told;
   if (kEntries[g_chosen].preset) { const int now = PresetNow(); hint = now >= 0 ? g_presets[now].hint[Language()] : Say(L"Files from others belong into System\\zVisuals-presets", L"Pliki od innych wrzuć do System\\zVisuals-presets"); }
   Write(X + pad, footY + 7 * s, hint, 0, 0xFFF2D9A0);
-  Write(X + pad, footY + 27 * s, Say(L"Right button: back to the default. Changes are kept when the panel closes", L"Prawy przycisk: wartość domyślna. Zapis przy zamknięciu panelu"), 0, 0xFF9C917E);
+  Write(X + pad, footY + 27 * s, Say(L"Right button: default. Saved when the panel closes", L"Prawy przycisk: wartość domyślna. Zapis przy zamknięciu panelu"), 0, 0xFF9C917E);
   const float by = footY + foot - 34 * s, bh = 26 * s, bw = (W - 2 * pad - 16 * s) / 3;
   if (Button(X + pad, by, bw, bh, Say(L"Defaults", L"Domyślne"))) for (int i = 0; i < kCount; i++) Set(i, Usual(i));
   if (Button(X + pad + bw + 8 * s, by, bw, bh, Say(L"Undo changes", L"Cofnij zmiany"))) { g_wanted = g_before; SetMinutes(g_minutesBefore); SetWeather(g_weatherBefore); }
   const bool leave = Button(X + pad + 2 * (bw + 8 * s), by, bw, bh, Say(L"Save and close", L"Zapisz i zamknij"));
+
+  DrawCosts(s);
 
   // the pointer
   for (int i = 0; i < 14; i++) { Box(g_x, g_y + i * s, (i + 2) * 0.72f * s, s + 1, 0xFF000000); if (i > 1) Box(g_x + s, g_y + i * s, (i - 1) * 0.72f * s, s + 1, 0xFFFFFFFF); }
@@ -749,28 +993,76 @@ static void Picture() {
   for (int at : { 55, 155, 215, 341, 395, 550, 635, 695, 728, 755, 790 }) if (frame == at) { char path[64]; sprintf(path, "zVisuals-panel-%03d.bmp", at); Post_Save(path); }
 }
 
+// How many pixels one step of the mouse is worth, like the pointer of Windows: with its speed, and with more for a quick hand if that is on there
+static float PointerSpeed(float steps, float ms) {
+  static const struct Pointer {
+    float speed = 1;
+    bool quick = true;
+    Pointer() {
+      int n = 10, more[3] = { 0, 0, 1 };
+      SystemParametersInfoA(SPI_GETMOUSESPEED, 0, &n, 0);
+      SystemParametersInfoA(SPI_GETMOUSE, 0, more, 0);
+      speed = n <= 2 ? n / 32.0f : n <= 10 ? (n - 2) / 8.0f : (n - 6) / 4.0f;
+      quick = more[2] != 0;
+    }
+  } p;
+  return p.speed * (p.quick ? std::clamp(0.9f + 0.6f * steps / std::max(ms, 1.0f), 0.9f, 3.2f) : 1.5f);
+}
+static void MovePointer() {
+  static LARGE_INTEGER before{}, frequency{};
+  LARGE_INTEGER now;
+  QueryPerformanceCounter(&now);
+  if (!frequency.QuadPart) QueryPerformanceFrequency(&frequency);
+  const float ms = std::min(50.0f, (now.QuadPart - before.QuadPart) * 1000.0f / frequency.QuadPart);
+  before = now;
+  float x = 0, y = 0, z = 0, sx = 1, sy = 1;
+  zinput->GetMousePos(x, y, z);
+  // how fast the game turns is not how fast a pointer should be
+  zinput->GetMouseSensitivity(sx, sy);
+  x /= std::max(sx, 0.01f);
+  y /= std::max(sy, 0.01f);
+  const float k = PointerSpeed(sqrtf(x * x + y * y), ms) * zrenderer->vid_ydim / 1080.0f;
+  g_x = std::clamp(g_x + x * k, 0.0f, (float)zrenderer->vid_xdim - 1);
+  g_y = std::clamp(g_y + y * k, 0.0f, (float)zrenderer->vid_ydim - 1);
+}
+
 static zCView* g_view = nullptr;
+static void CostFrame() {
+  static ULONGLONG since = 0;
+  static int part = 0;
+  const ULONGLONG now = GetTickCount64();
+  if (!since) since = now;
+  if (part == 0 && now - since > 12000) { part = 1; Post_Save("zVisuals-costs-parts.bmp"); }
+  else if (part == 1) { if (CostTest() < 0) part = 4; else { part = 2; g_costsBySetting = true; ProbeBegin(); } }
+  else if (part == 2 && g_rounds >= CostTest()) { part = 3; g_phaseFrame = 0; }
+  else if (part == 3 && ++g_phaseFrame > 3) { part = 4; Post_Save("zVisuals-costs-settings.bmp"); }
+  else if (part == 4) { part = 5; Close(true); Log("TEST costs done"); }
+}
+
 static void __fastcall Blit_h(void*, void*) {
   if (!g_open || !zrenderer || !ogame) return;
   // somebody else has ended the pause
   if (g_paused && !ogame->IsOnPause()) { Close(false); return; }
   bool left;
   if (Test()) left = TestHand();
+  else if (CostTest()) left = false;
   else {
-    float x = 0, y = 0, z = 0;
-    zinput->GetMousePos(x, y, z);
-    const float k = 1.7f * zrenderer->vid_ydim / 1080.0f;
-    g_x = std::clamp(g_x + x * k, 0.0f, (float)zrenderer->vid_xdim - 1);
-    g_y = std::clamp(g_y + y * k, 0.0f, (float)zrenderer->vid_ydim - 1);
+    MovePointer();
     left = zinput->GetMouseButtonPressedLeft() != 0;
   }
   if (!g_open) return;
+  // what was measured with other settings says nothing about these
+  static Settings measured;
+  if (!Same(measured, g_wanted)) { measured = g_wanted; Profile_Again(); }
+  if (g_costing) Profile_Mark("interface");
   g_clicked = left && !g_left;
   if (!left) g_drag = -1;
   g_left = left;
   Draw();
+  if (g_costing) Profile_Mark("panel");
   g_right = false;
   if (Test()) Picture();
+  if (CostTest()) CostFrame();
 }
 
 // A view of the engine with a drawing function of our own. The entry in front of the first function says which class it has: other plugins
@@ -795,7 +1087,7 @@ void Panel_Frame() {
   if (!screen || !ogame || !oCNpc::player || !zoptions || !zinput) return;
   static bool was = false;
   static int frames = 0;
-  const bool down = Test() ? ++frames == 300 : (GetAsyncKeyState(VK_F7) & 0x8000) && GetActiveWindow();
+  const bool down = Test() || CostTest() ? ++frames == 300 : (GetAsyncKeyState(VK_F7) & 0x8000) && GetActiveWindow();
   if (down && !was && !g_open && !ogame->IsOnPause() && oCInformationManager::GetInformationManager().HasFinished()) { if (!g_view) PrepareView(); Open(); }
   was = down;
   if (!g_view) return;

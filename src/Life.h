@@ -6,6 +6,8 @@ namespace ENGINE {
   struct Lamps;
   // once in each picture, before the world is drawn
   void Life_Frame(const Place& place, const Lamps& lamps);
+  // they stay where they are, and nothing of them is drawn: what do they cost
+  extern bool g_lifeRests;
   // something loud or bright: everything within so many cm flees
   void Life_Flock(const float at[3]);
   void Life_Scare(const float at[3], float range);

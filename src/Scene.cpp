@@ -309,6 +309,30 @@ bool Scene_WaterNear(float x, float z) {
   for (int i = cx - 2; i <= cx + 2; i++) for (int k = cz - 2; k <= cz + 2; k++) if (g_waters.count(Key(i, k))) return true;
   return false;
 }
+// The harbour of Archolos lies more than a metre below its sea, which comes down to it in slopes. The surf needs the height that the sea has here
+float Scene_SeaNear(const float at[3]) {
+  static float last[2] = { 1e9f, 0 }, known = -1e6f;
+  static unsigned world = 0;
+  const unsigned now = Scene_World();
+  const float sea = Scene_Sea();
+  if (now == world && fabsf(at[0] - last[0]) < 100 && fabsf(at[2] - last[1]) < 100) return known;
+  world = now; last[0] = at[0]; last[1] = at[2];
+  float nearest = 1e12f;
+  known = sea;
+  const int cx = (int)floorf(at[0] / kCell), cz = (int)floorf(at[2] / kCell);
+  for (int i = cx - 2; i <= cx + 2; i++) for (int k = cz - 2; k <= cz + 2; k++) {
+    const auto cell = g_waters.find(Key(i, k));
+    if (cell != g_waters.end()) for (zCPolygon* p : cell->second) {
+      if (!Scene_IsSea(p)) continue;
+      float lo[3] = { 1e9f, 1e9f, 1e9f }, hi[3] = { -1e9f, -1e9f, -1e9f };
+      for (int n = 0; n < p->polyNumVert; n++) for (int a = 0; a < 3; a++) { const float v = p->vertex[n]->position[a]; lo[a] = std::min(lo[a], v); hi[a] = std::max(hi[a], v); }
+      if (hi[1] - lo[1] > 2) continue;
+      const float dx = std::max({ lo[0] - at[0], at[0] - hi[0], 0.0f }), dz = std::max({ lo[2] - at[2], at[2] - hi[2], 0.0f }), away = dx * dx + dz * dz;
+      if (away < nearest) { nearest = away; known = fabsf(lo[1] - sea) < 5 ? sea : lo[1]; }
+    }
+  }
+  return known;
+}
 float Scene_Lake(const float at[3], float sea, float* seaAway, float* lakeAway) {
   float lake = -1e6f, nearest = 3500, nearestSea = 1e6f;
   const int cx = (int)floorf(at[0] / kCell), cz = (int)floorf(at[2] / kCell);
@@ -332,6 +356,73 @@ float Scene_Lake(const float at[3], float sea, float* seaAway, float* lakeAway) 
   *seaAway = nearestSea; *lakeAway = nearest;
   return lake;
 }
+// what people lay over the ground: bridges, piers, ramps
+static bool IsBoards(zCMaterial* m) {
+  static std::unordered_map<zCMaterial*, bool> known;
+  static unsigned world = 0;
+  if (world != Scene_Known()) { world = Scene_Known(); known.clear(); }
+  const auto it = known.find(m);
+  if (it != known.end()) return it->second;
+  bool is = m->matGroup == zMAT_GROUP_WOOD || m->matGroup == zMAT_GROUP_METAL;
+  if (m->texture) { const zSTRING name = m->texture->GetObjectName(); for (const char* part : { "WOOD", "DIELEN", "PLANK", "HOLZ", "SHIP" }) is |= name.ToChar() && strstr(name.ToChar(), part) != nullptr; }
+  return known[m] = is;
+}
+// Where the edge of the water can really come to. The plane of the sea goes on below the beach and below piers, so a hollow behind a dune and the boards
+// of a ramp had surf as well. Water starts where the ground lies below it, and does not cross what is higher than its waves
+static void Washed(const float corner[2], const float level[2], const float* water, float* far_, bool* deep) {
+  static float ground[2][kWetSize * kWetSize], boards[2][kWetSize * kWetSize];
+  const int all = kWetSize * kWetSize;
+  std::fill(&ground[0][0], &ground[0][0] + 2 * all, -1e6f);
+  std::fill(&boards[0][0], &boards[0][0] + 2 * all, -1e6f);
+  const int cx = (int)floorf(corner[0] / kCell) - 1, cz = (int)floorf(corner[1] / kCell) - 1, more = (int)ceilf(kWetSize * kWetStep / kCell) + 2;
+  for (int i = cx; i <= cx + more; i++) for (int k = cz; k <= cz + more; k++) {
+    const auto cell = g_cells.find(Key(i, k));
+    if (cell != g_cells.end()) for (zCPolygon* p : cell->second) {
+      const auto& plane = p->polyPlane;
+      if (plane.normal[1] < 0.3f) continue;
+      float lo[3] = { 1e9f, 1e9f, 1e9f }, hi[3] = { -1e9f, -1e9f, -1e9f };
+      for (int v = 0; v < p->polyNumVert; v++) for (int a = 0; a < 3; a++) { const float f = p->vertex[v]->position[a]; lo[a] = std::min(lo[a], f); hi[a] = std::max(hi[a], f); }
+      if (lo[1] > std::max(level[0], level[1]) + 200) continue;
+      const bool laid = IsBoards(p->material);
+      // boards count a little beyond their edge: the map has steps of a metre
+      const float wide = laid ? kWetStep * 0.75f : 0;
+      const int x0 = std::max((int)floorf((lo[0] - wide - corner[0]) / kWetStep), 0), x1 = std::min((int)floorf((hi[0] + wide - corner[0]) / kWetStep), kWetSize - 1);
+      const int z0 = std::max((int)floorf((lo[2] - wide - corner[1]) / kWetStep), 0), z1 = std::min((int)floorf((hi[2] + wide - corner[1]) / kWetStep), kWetSize - 1);
+      for (int z = z0; z <= z1; z++) for (int x = x0; x <= x1; x++) {
+        const float px = corner[0] + (x + 0.5f) * kWetStep, pz = corner[1] + (z + 0.5f) * kWetStep;
+        bool left = false, right = false;
+        for (int v = 0; v < p->polyNumVert; v++) {
+          const zVEC3& a = p->vertex[v]->position, & b = p->vertex[(v + 1) % p->polyNumVert]->position;
+          const float ex = b[0] - a[0], ez = b[2] - a[2], s = (ex * (pz - a[2]) - ez * (px - a[0])) / std::max(sqrtf(ex * ex + ez * ez), 0.01f);
+          if (s < -wide) left = true;
+          if (s > wide) right = true;
+        }
+        if (left && right) continue;
+        const zVEC3& o = p->vertex[0]->position;
+        const float y = std::clamp(o[1] - (plane.normal[0] * (px - o[0]) + plane.normal[2] * (pz - o[2])) / plane.normal[1], lo[1], hi[1]);
+        for (int c = 0; c < 2; c++) {
+          if (y > level[c] + 200) continue;
+          float& to = laid ? boards[c][z * kWetSize + x] : ground[c][z * kWetSize + x];
+          if (!laid || (y > level[c] - 12 && y < level[c] + 90)) to = std::max(to, y);
+        }
+      }
+    }
+  }
+  for (int c = 0; c < 2; c++) {
+    const float* const land = ground[c];
+    float* const f = far_ + c * all;
+    const float crest = level[c] + (c ? 8.0f : 26.0f);
+    // no ground known: nothing is in the way
+    for (int i = 0; i < all; i++) f[i] = fabsf(water[c * all + i] - level[c]) < 12 && land[i] < level[c] - 3 ? 0 : 1e6f;
+    auto from = [&](int x, int z, int dx, int dz, float way) { const int i = x + dx, k = z + dz; if (i >= 0 && k >= 0 && i < kWetSize && k < kWetSize && land[k * kWetSize + i] < crest) f[z * kWetSize + x] = std::min(f[z * kWetSize + x], f[k * kWetSize + i] + way); };
+    // around corners it takes more than one round
+    for (int round = 0; round < 3; round++) {
+      for (int z = 0; z < kWetSize; z++) for (int x = 0; x < kWetSize; x++) { from(x, z, -1, 0, 1); from(x, z, 0, -1, 1); from(x, z, -1, -1, 1.41f); from(x, z, 1, -1, 1.41f); }
+      for (int z = kWetSize - 1; z >= 0; z--) for (int x = kWetSize - 1; x >= 0; x--) { from(x, z, 1, 0, 1); from(x, z, 0, 1, 1); from(x, z, 1, 1, 1.41f); from(x, z, -1, 1, 1.41f); }
+    }
+    for (int i = 0; i < all; i++) { if (boards[c][i] > land[i] + 20) f[i] = 1e6f; deep[c * all + i] = land[i] < level[c] - 22; }
+  }
+}
 // The land has the height of the sea in many places far from it. Only the water itself says where a shore is
 bool Scene_WetMap(const float at[3], float sea, float lake, unsigned char* out, float corner[2]) {
   static unsigned world = 0;
@@ -343,6 +434,9 @@ bool Scene_WetMap(const float at[3], float sea, float lake, unsigned char* out, 
   // steps to the nearest water
   static float far_[2][kWetSize * kWetSize];
   std::fill(&far_[0][0], &far_[0][0] + 2 * kWetSize * kWetSize, 1e6f);
+  // and how high it is there
+  static float high[2][kWetSize * kWetSize];
+  std::fill(&high[0][0], &high[0][0] + 2 * kWetSize * kWetSize, -1e6f);
   for (auto& cell : g_waters) for (zCPolygon* p : cell.second) {
     if (fabsf(p->polyPlane.normal[1]) < 0.95f) continue;
     const float y = p->vertex[0]->position[1];
@@ -361,9 +455,15 @@ bool Scene_WetMap(const float at[3], float sea, float lake, unsigned char* out, 
         (s < 0 ? left : right) = true;
       }
       if (left && right) continue;
-      for (int c = 0; c < 2; c++) if (is[c]) far_[c][z * kWetSize + x] = 0;
+      const zVEC3& o = p->vertex[0]->position;
+      const float here = o[1] - (p->polyPlane.normal[0] * (px - o[0]) + p->polyPlane.normal[2] * (pz - o[2])) / p->polyPlane.normal[1];
+      for (int c = 0; c < 2; c++) if (is[c]) { far_[c][z * kWetSize + x] = 0; high[c][z * kWetSize + x] = std::max(high[c][z * kWetSize + x], here); }
     }
   }
+  static float washed[2][kWetSize * kWetSize];
+  static bool deep[2][kWetSize * kWetSize];
+  const float level[2] = { sea, lake };
+  Washed(corner, level, high[0], washed[0], deep[0]);
   for (int c = 0; c < 2; c++) {
     float* f = far_[c];
     auto from = [&](int x, int z, int dx, int dz, float way) { const int i = x + dx, k = z + dz; if (i >= 0 && k >= 0 && i < kWetSize && k < kWetSize) f[z * kWetSize + x] = std::min(f[z * kWetSize + x], f[k * kWetSize + i] + way); };
@@ -371,7 +471,11 @@ bool Scene_WetMap(const float at[3], float sea, float lake, unsigned char* out, 
     for (int z = kWetSize - 1; z >= 0; z--) for (int x = kWetSize - 1; x >= 0; x--) { from(x, z, 1, 0, 1); from(x, z, 0, 1, 1); from(x, z, 1, 1, 1.41f); from(x, z, -1, 1, 1.41f); }
     // the sea runs up a few metres of sand, a lake only wets its rim
     const float near_ = c ? 1.5f : 4.0f, gone = c ? 3.0f : 7.0f;
-    for (int i = 0; i < kWetSize * kWetSize; i++) out[i * 2 + c] = (unsigned char)(255 * std::clamp((gone - f[i]) / (gone - near_), 0.0f, 1.0f));
+    for (int i = 0; i < kWetSize * kWetSize; i++) {
+      out[i * 4 + c] = (unsigned char)(255 * std::clamp((gone - f[i]) / (gone - near_), 0.0f, 1.0f));
+      // what lies as high as the water over a deep place swims or stands in it, like leaves of lilies: it gets wet, but no wave runs over it. That is the lower half
+      out[i * 4 + 2 + c] = (unsigned char)((deep[c][i] ? 127 : 255) * std::clamp((gone - washed[c][i]) / (gone - near_), 0.0f, 1.0f));
+    }
   }
   return true;
 }
@@ -399,6 +503,32 @@ bool Scene_IsSplash(void* polygon) {
   if (found != known.end()) return found->second;
   const zSTRING name = p->material->texture->GetObjectName();
   return known[p->material->texture] = name.ToChar() && strstr(name.ToChar(), "WFALL_HITSURFACE");
+}
+const WaterPolygon& Scene_Water(void* polygon) {
+  static std::vector<WaterPolygon> table(4096, WaterPolygon{});
+  static size_t used = 0;
+  static unsigned world = 0;
+  if (world != Scene_Known()) { world = Scene_Known(); used = 0; table.assign(4096, WaterPolygon{}); }
+  auto place = [&](const void* p) { size_t i = ((size_t)p >> 3) * 2654435761u >> 8 & (table.size() - 1); while (table[i].polygon && table[i].polygon != p) i = (i + 1) & (table.size() - 1); return i; };
+  size_t at = place(polygon);
+  if (table[at].polygon) return table[at];
+  if (++used * 2 > table.size()) {
+    std::vector<WaterPolygon> old(table.size() * 2, WaterPolygon{});
+    old.swap(table);
+    for (const WaterPolygon& w : old) if (w.polygon) table[place(w.polygon)] = w;
+    at = place(polygon);
+  }
+  const auto* p = (const zCPolygon*)polygon;
+  WaterPolygon w{ polygon };
+  w.kind = !p->material || p->material->matGroup != zMAT_GROUP_WATER ? 0 : Scene_IsSea(p) ? 2 : 1;
+  w.falls = Scene_IsFall(polygon) || Scene_IsSplash(polygon);
+  w.flat = p->vertex && p->polyNumVert > 0 && fabsf(p->polyPlane.normal[1]) >= 0.95f;
+  if (w.flat) {
+    for (int c = 0; c < 2; c++) { w.lo[c] = 1e9f; w.hi[c] = -1e9f; }
+    for (int k = 0; k < p->polyNumVert; k++) for (int c = 0; c < 2; c++) { const float v = p->vertex[k]->position[c * 2]; w.lo[c] = std::min(w.lo[c], v); w.hi[c] = std::max(w.hi[c], v); }
+    w.y = p->vertex[0]->position[1];
+  }
+  return table[at] = w;
 }
 int Scene_Shape(void* polygon) {
   auto* p = (zCPolygon*)polygon;

@@ -274,6 +274,9 @@ float4 PS_Half(float2 t : TEXCOORD0) : COLOR {
   return float4(c, z);
 }
 
+// Distances alone, half size: what looks at many places around reads these, a fraction of the large map in full detail
+float4 PS_Dist(float2 t : TEXCOORD0) : COLOR { float d = Raw(t); return Sky(d) ? 60000 : min(Far(d), 60000); }
+
 // Half size, smoothed afterwards. Alpha: how much light reaches a place, in two sizes: close, where things stand on the ground (contact
 // shadow), and wide, in corners and under tables (ambient occlusion). Color: light that the surroundings throw back (global illumination)
 float4 PS_Corner(float2 t : TEXCOORD0) : COLOR {
@@ -290,7 +293,7 @@ float4 PS_Corner(float2 t : TEXCOORD0) : COLOR {
     sincos(turn + i * 2.3999632, s, c);
     // 30 cm around the place
     float2 q = t + float2(c, s) * flat_ * min(30 / (z * View.w * 2), 0.06) * ((i + 0.7) / 8);
-    float3 v = Place(q, tex2Dlod(Picture, float4(q, 0, 0)).a) - p;
+    float3 v = Place(q, Behind(q)) - p;
     float l = max(length(v), 0.01);
     close += saturate(dot(v, n) / l - 0.08 - 0.4 / l) * saturate(1.4 - l / 32);
   }
@@ -314,14 +317,14 @@ float4 PS_Corner(float2 t : TEXCOORD0) : COLOR {
   return float4(back / 14 * 4.4 * seen, lerp(1, shade, seen));
 }
 
-// smooths along one direction, but not across edges
+// smooths along one direction, but not across edges. The depth map is the small one here (PS_Dist)
 float4 PS_CornerBlur(float2 t : TEXCOORD0) : COLOR {
   float4 sum = tex2D(Picture, t);
-  float d = Raw(t), z = Far(d), all = 1;
-  if (Sky(d)) return sum;
-  for (int i = -4; i <= 4; i++) {
-    float2 q = t + Pixel.xy * Pixel.zw * i;
-    float w = i == 0 ? 0 : exp(-i * i / 10.0) * saturate(1 - abs(Far(Raw(q)) - z) / (8 + z * 0.035));
+  float z = tex2Dlod(Depth, float4(t, 0, 0)).r, all = 1, part = 1 / (8 + z * 0.035);
+  [branch] if (z > 59000) return sum;
+  [unroll] for (int i = 1; i <= 4; i++) [unroll] for (int side = -1; side <= 1; side += 2) {
+    float2 q = t + Pixel.xy * Pixel.zw * (i * side);
+    float w = exp(-i * i / 10.0) * saturate(1 - abs(tex2Dlod(Depth, float4(q, 0, 0)).r - z) * part);
     sum += tex2Dlod(Picture, float4(q, 0, 0)) * w;
     all += w;
   }
@@ -332,6 +335,8 @@ float4 PS_CornerBlur(float2 t : TEXCOORD0) : COLOR {
 float FireLit(float3 p, float4 lamp, float turn) {
   float3 to = lamp.xyz - p;
   float l = length(to), dark = 0, thick = 45 + l * 0.02;
+  // beyond its light, and in the fire itself
+  [branch] if (l > lamp.w * 1.15 || l < 40) return 1;
   // the fire itself, its wood and its stones throw none
   float stop = 1 - min(62 / max(l, 1), 0.8);
   for (int j = 0; j < 20; j++) {
@@ -339,10 +344,11 @@ float FireLit(float3 p, float4 lamp, float turn) {
     float s = (j + turn) / 20;
     float3 q = p + to * (s * s * stop);
     float2 g = OnScreen(float3(q.xy, max(q.z, 1)));
-    float behind = q.z - tex2Dlod(Picture, float4(saturate(g), 0, 0)).a;
-    dark = max(dark, step(1.2 + q.z * 0.004, behind) * step(behind, thick));
+    float behind = q.z - Behind(saturate(g));
+    dark = step(1.2 + q.z * 0.004, behind) * step(behind, thick);
+    [branch] if (dark > 0.5) break;
   }
-  return 1 - dark * step(l, lamp.w * 1.15) * step(40, l);
+  return 1 - dark;
 }
 float4 PS_Fire(float2 t : TEXCOORD0) : COLOR {
   float d = Raw(t), z = Far(d);
@@ -1564,7 +1570,9 @@ float Touching(float3 p, float3 n, float2 pixel) {
     float s = (j + turn) / 11;
     float3 q = from + SunWay.xyz * reach * s * s;
     float behind = q.z - Far(Raw(OnScreen(q)));
-    dark = max(dark, step(0.6 + q.z * 0.0025, behind) * step(behind, thick) * (1 - s * s));
+    dark = step(0.6 + q.z * 0.0025, behind) * step(behind, thick) * (1 - s * s);
+    // what comes later is less dark
+    [branch] if (dark > 0) break;
   }
   // and once more over a few cm: belts, straps, hilts and blades of grass
   float tiny = 0;
@@ -1574,7 +1582,8 @@ float Touching(float3 p, float3 n, float2 pixel) {
       float s = (k + turn) / 9;
       float3 q = close + SunWay.xyz * 11 * s;
       float behind = q.z - Far(Raw(OnScreen(q)));
-      tiny = max(tiny, step(0.18 + q.z * 0.0009, behind) * step(behind, 7 + p.z * 0.004) * (1 - s * 0.7));
+      tiny = step(0.18 + q.z * 0.0009, behind) * step(behind, 7 + p.z * 0.004) * (1 - s * 0.7);
+      [branch] if (tiny > 0) break;
     }
     tiny *= saturate(2.2 - p.z / 500) * Contact.x;
   }
@@ -1857,14 +1866,19 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
     float z = Far(d0), clear = Clear(z);
     float3 p = Place(t, z), n = Surface(t, Pixel.xy, z, p), wn, w = ToWorld(p) + float3(World[0].w, World[1].w, World[2].w);
     // Everything here is made of flat pieces. The mean of the surfaces around a place, 2.5 cm away, makes faces, barrels and trunks round
+    // (the slope from one side to the other is the mean of theirs, for a fifth of the readings)
     float3 soft = n;
     [branch] if (z < 1500) {
       float2 way = max(float2(2.5 / (z * View.z * 2), 2.5 / (z * View.w * 2)), Pixel.xy * 1.5);
-      for (int k = 0; k < 4; k++) {
+      float3 at[4];
+      [unroll] for (int k = 0; k < 4; k++) {
         float2 q = t + float2(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0) * way;
         float zq = Far(Raw(q));
-        if (abs(zq - z) < 6 + z * 0.01) soft += Surface(q, Pixel.xy, zq, Place(q, zq));
+        at[k] = abs(zq - z) < 6 + z * 0.01 ? Place(q, zq) : p;
       }
+      float3 mean = cross(at[0] - at[1], at[2] - at[3]);
+      float much = length(mean);
+      if (much > 0.0001) soft = n + mean * ((dot(mean, p) > 0 ? -4 : 4) / much);
       soft = normalize(lerp(n, soft, saturate(2 - z / 750)));
     }
     wn = ToWorld(soft);
@@ -1907,12 +1921,12 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
     // land that the water has just left is dark and shines a little
     [branch] if (z < 4500) {
       float2 over = w.yy - Shore.xy, reach = float2(26 + 16 * sin(Above.w * 0.35 + w.x / 330 + w.z / 410), 7) * (0.6 + 0.8 * Noises(w.xz / 90).x);
-      // land of the same height far from the water stays dry
-      float2 near_ = tex2Dlod(WetMap, float4((w.xz - WetPlace.xy) * WetPlace.z, 0, 0)).rg;
-      float2 damp = saturate(1 - over / reach) * step(-9, over) * near_;
+      // land of the same height far from the water stays dry, and so do boards over it and hollows that no wave reaches
+      float2 near_ = tex2Dlod(WetMap, float4((w.xz - WetPlace.xy) * WetPlace.z, 0, 0)).ba;
+      float2 damp = saturate(1 - over / reach) * step(-9, over) * saturate(near_ * 2);
       float wetland = smoothstep(0, 0.45, max(damp.x, damp.y)) * (1 - z / 4500);
       // a thin sheet of the sea runs up the sand and back again, with foam at its front
-      float front = Front(w.xz), sheet = smoothstep(front, front * 0.86, over.x) * step(-9, over.x) * step(0.35, wn.y) * (1 - z / 4500) * near_.x;
+      float front = Front(w.xz), sheet = smoothstep(front, front * 0.86, over.x) * step(-9, over.x) * step(0.35, wn.y) * (1 - z / 4500) * saturate(near_.x * 2 - 1);
       c *= 1 - float3(0.46, 0.42, 0.38) * wetland;
       [branch] if (sheet > 0) {
         float dark = Night(), net = Lace(w.xz, Above.w);
@@ -1999,14 +2013,18 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
       for (int i = 0; i < 12; i++) {
         [branch] if (i >= Light.z) break;
         float past = i < 1 ? fire.x : i < 2 ? fire.y : i < 3 ? fire.z : 1;
+        // its light ends somewhere, and most of the picture lies behind that
         float3 v = Lamp[i].xyz - p;
-        float l = length(v), near = saturate(1 - l / max(Lamp[i].w, 1));
-        sum += LampColor[i].rgb * near * near * (0.25 + 0.75 * saturate(dot(v, n) / max(l, 1))) * past;
-        // the game lights things by itself as well, and knows no shadows
-        c *= 1 - 0.55 * (1 - past) * smoothstep(0, 0.55, near);
-        // what the walls around a lamp throw back fills the room, softly and much further than its own light. Only if the lamp can be seen
-        float reach = saturate(1 - l / (Lamp[i].w * 2.4 + 250));
-        wide += LampColor[i].rgb * abs(LampColor[i].a) * reach * reach * (0.75 + 0.25 * dot(v, n) / max(l, 1));
+        float l2 = dot(v, v), most_ = Lamp[i].w * 2.4 + 250;
+        [branch] if (l2 < most_ * most_) {
+          float l = sqrt(l2), near = saturate(1 - l / max(Lamp[i].w, 1));
+          sum += LampColor[i].rgb * near * near * (0.25 + 0.75 * saturate(dot(v, n) / max(l, 1))) * past;
+          // the game lights things by itself as well, and knows no shadows
+          c *= 1 - 0.55 * (1 - past) * smoothstep(0, 0.55, near);
+          // what the walls around a lamp throw back fills the room, softly and much further than its own light. Only if the lamp can be seen
+          float reach = saturate(1 - l / (Lamp[i].w * 2.4 + 250));
+          wide += LampColor[i].rgb * abs(LampColor[i].a) * reach * reach * (0.75 + 0.25 * dot(v, n) / max(l, 1));
+        }
       }
       sum += wide * 0.17 * Light.y;
       // Many lamps in one room: the eye gets used to them. Without this, walls burn out and everything is orange
@@ -2808,7 +2826,7 @@ float4 BodyOf(float4 light, float2 uv, float3 p, float3 round_, uniform bool hur
   // the ice of the game, asked for here because there is no room later
   if (hurt) { float3 k = p - Wound[0].xyz; ice = IceOf(float2(dot(k, Wound[2].xyz), dot(k, cross(Wound[1].xyz, Wound[2].xyz))), lod); }
 #ifndef GBUFFER
-  light.rgb += BodySky.rgb * (1 + 0.3 * dot(round_, ReliefUp.xyz)) * saturate(1 - dot(light.rgb, kLight) / max(dot(BodySky.rgb, kLight) * 2, 0.001));
+  light.rgb += BodySky.rgb * (1 + 0.3 * dot(n, ReliefUp.xyz)) * saturate(1 - dot(light.rgb, kLight) / max(dot(BodySky.rgb, kLight) * 2, 0.001));
 #endif
   float4 c = ReliefColor(light, uv, p, round_, true, true);
   float3 lit = Golden(light.rgb), v = normalize(p);
@@ -3258,10 +3276,11 @@ float4 PS_Air(float2 t : TEXCOORD0) : COLOR {
   // away from the sun there are none
   [branch] if (ShadowSet.x > 0 && ShadowSet.y > 0 && dot(way, SunWay.xyz) > -0.15) {
     float3 eye = float3(World[0].w, World[1].w, World[2].w), w = ToWorld(way);
-    float end = min(far_, 5200), seen = 0, full = 0, turn = Even(t / Pixel.xy);
+    float end = min(far_, 5200), seen = 0, full = 0, turn = Even(t / Pixel.xy), steps = floor(12 + 12 * saturate(end / 2500));
     for (int k = 0; k < 24; k++) {
+      [branch] if (k >= steps) break;
       // close together near the camera
-      float s = (k + turn) / 24, at = end * s * s, step_ = end * (2 * s) / 24;
+      float s = (k + turn) / steps, at = end * s * s, step_ = end * (2 * s) / steps;
       float4 q = float4(eye + w * at, 1);
       float3 m = float3(dot(ShadowNear[0], q), dot(ShadowNear[1], q), dot(ShadowNear[2], q));
       float open;
@@ -3303,15 +3322,27 @@ float4 PS_Fog(float2 t : TEXCOORD0) : COLOR {
   float phase = 0.16 + 0.95 * pow(saturate(towards * 0.5 + 0.5), 6);
   float end = min(far_, 14000), night = Night();
   float3 sky = lerp(dot(Above.rgb, kLight), Above.rgb, 0.45) * 0.86 + float3(0.030, 0.040, 0.062) * night + float3(0.55, 0.62, 0.80) * Rain.x * Rain.w;
+  // which lamps does this look come near to? Mostly none
+  float lamps = 0;
+  for (int m = 0; m < 6; m++) {
+    [branch] if (m >= Light.z) break;
+    lamps += step(length(Lamp[m].xyz - way * clamp(dot(Lamp[m].xyz, way), 0, min(end, 3500))), Lamp[m].w * 1.3);
+  }
+  // in a room the steps would be much smaller than anything that there is to see in the smoke
+  float steps = floor(7 + 9 * saturate(end / 2500));
   for (int i = 0; i < 16; i++) {
-    float s = (i + turn) / 16, at = end * s * s, step_ = end * 2 * s / 16;
+    [branch] if (i >= steps) break;
+    float s = (i + turn) / steps, at = end * s * s, step_ = end * 2 * s / steps;
     float3 q = eye + w * at;
     float over = q.y - FogSet.x;
     float low = exp(-max(over, 0) / FogSet.y) * smoothstep(-900, -200, over);
     float thick = low * FogSet.z + FogSet.w;
     [branch] if (thick > 0.000002) {
       // banks that drift, and folds in them
-      float n = Noises(float2(q.x + time * 14, q.z + time * 6) / 1350).x * 0.55 + Noises(float2(q.x - q.y * 0.9 + time * 22, q.z + q.y * 0.6) / 430 + 7.7).x * 0.30 + Noises(float2(q.x + q.y * 1.3, q.z - q.y + time * 17) / 140 + 3.1).x * 0.15;
+      float n = Noises(float2(q.x + time * 14, q.z + time * 6) / 1350).x * 0.55 + Noises(float2(q.x - q.y * 0.9 + time * 22, q.z + q.y * 0.6) / 430 + 7.7).x * 0.30;
+      // the smallest folds are less than one step farther away
+      [branch] if (at < 2500) n += Noises(float2(q.x + q.y * 1.3, q.z - q.y + time * 17) / 140 + 3.1).x * 0.15;
+      else n += 0.075;
       thick *= lerp(smoothstep(0.34, 0.74, n) * 1.9, 0.75, saturate(at / 11000));
       float3 lit = sky * lerp(0.35, 1, Rain.w);
       [branch] if (ShadowSet.x > 0) {
@@ -3325,7 +3356,7 @@ float4 PS_Fog(float2 t : TEXCOORD0) : COLOR {
         }
         lit += SunColor.rgb * open * phase * saturate(ShadowSet.x) * 1.1;
       }
-      [branch] if (at < 3500) for (int k = 0; k < 6; k++) {
+      [branch] if (lamps > 0 && at < 3500) for (int k = 0; k < 6; k++) {
         [branch] if (k >= Light.z) break;
         float3 v = Lamp[k].xyz - way * at;
         float near = saturate(1 - length(v) / max(Lamp[k].w * 1.3, 1));

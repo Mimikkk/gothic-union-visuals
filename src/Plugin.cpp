@@ -26,6 +26,7 @@
 #include "Hang11.h"
 #include "Impact.h"
 #include "Life.h"
+#include "Profile.h"
 
 
 namespace ENGINE {
@@ -293,6 +294,20 @@ static bool StillCamera(zMAT4& m) {
 }
 // ZVISUALS_TAKE=<pictures>: the player takes something every two seconds, and so many pictures are saved one by one
 // ZVISUALS_GO=<kind of soil>,<number>: the hero goes to such a place (0 forest, 1 meadow, 4 walls, 5 rock and caves, 6 shore of a lake)
+static void TourTest() {
+  // ZVISUALS_TOUR=<pictures>: so long in each of 400 places spread over the way net. For the memory
+  static const int each = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_TOUR", v, sizeof(v)) > 0 ? atoi(v) : 0; }();
+  oCNpc* const hero = oCNpc::player;
+  static int frame = 0;
+  if (each <= 0 || ++frame < 100 || frame % each || !hero || !hero->homeWorld || !hero->homeWorld->wayNet) return;
+  std::vector<zCWaypoint*> all;
+  for (auto* l = hero->homeWorld->wayNet->wplist.GetNextInList(); l && all.size() < 30000; l = l->GetNextInList()) if (zCWaypoint* p = l->GetData()) all.push_back(p);
+  static size_t n = 0;
+  if (all.empty()) return;
+  zVEC3 to = all[n++ * 37 % 400 * all.size() / 400]->pos;
+  hero->ResetPos(to);
+  Log("TEST tour: place %u", (unsigned)n);
+}
 static void GoTest() {
   static int kind = -1, number = 0;
   static const bool on = [] { char v[16] = {}; return GetEnvironmentVariableA("ZVISUALS_GO", v, sizeof(v)) > 0 && sscanf(v, "%d,%d", &kind, &number) > 0; }();
@@ -1017,6 +1032,43 @@ static void TakeItem() {
   if (part == 75) { key(0x1D, false); Log("TEST picture %d: the thing is %s", g_testFrame - 400, item && item->homeWorld ? "still there" : "gone"); }
 #endif
 }
+// ZVISUALS_TRADE: the nearest person comes with a halberd and many weapons and trades with the player. At the end somebody stands right before
+// the camera: what is so near must not hide the things in the bags
+static void TradeTest() {
+#if !defined(__G1)
+  static const int how = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_TRADE", v, sizeof(v)) > 0 ? std::max(atoi(v), 1) : 0; }();
+  static int frames = 0;
+  static oCNpc* who = nullptr;
+  oCNpc* const p = oCNpc::player;
+  if (!how || !p || !p->homeWorld || !parser || ++frames < 250) return;
+  if (frames == 250) {
+    const int guard = parser->GetIndex(zSTRING("MIL_6308_GUARD"));
+    if (guard < 0 || !(who = ogame->GetSpawnManager()->SummonNpc(guard, p->GetPositionWorld() + p->GetAtVectorWorld() * 190.0f, 0))) { Log("TEST trade: nobody is there"); return; }
+    int count = 0;
+    const int kind = parser->GetIndex(zSTRING("C_ITEM"));
+    for (int i = parser->GetInstance(kind, 0), left = 20000; i >= 0 && left > 0 && count < 60; i++, left--) {
+      zCPar_Symbol* const s = parser->GetSymbol(i);
+      if (!s) break;
+      const char* const name = s->name.ToChar();
+      if (!name || (strncmp(name, "ITMW_", 5) && strncmp(name, "ITRW_", 5)) || strchr(name, '.')) continue;
+      if (oCItem* const item = zfactory->CreateItem(i)) { who->PutInInv(item); count++; }
+    }
+    if (const int i = parser->GetIndex(zSTRING("ITMW_HALBERD")); i >= 0) if (oCItem* item = zfactory->CreateItem(i)) { who->SetAttribute(NPC_ATR_STRENGTH, 500); who->SetAttribute(NPC_ATR_DEXTERITY, 500); item = who->PutInInv(item); who->EquipItem(item); }
+    Log("TEST trade: %d weapons ", count);
+  }
+  auto put = [&](const zVEC3& at) { who->SetCollDet(FALSE); who->SetPositionWorld(at); };
+  if (who && frames < 330) { put(p->GetPositionWorld() + p->GetAtVectorWorld() * 190.0f); who->SetHeadingAtWorld(p->GetAtVectorWorld()); }
+  if (who && frames == 330) {
+    oCInformationManager& m = oCInformationManager::GetInformationManager();
+    m.DlgTrade->SetNpcLeft(who);
+    m.DlgTrade->SetNpcRight(p);
+    m.DlgTrade->Activate(1);
+    m.DlgTrade->StartSelection();
+  }
+  if (who && frames > 400) { const zMAT4& m = ogame->GetCamera()->connectedVob->trafoObjToWorld; put(zVEC3(m[0][3] + m[0][2] * 75 - m[0][0] * 45, m[1][3] + m[1][2] * 75, m[2][3] + m[2][2] * 75 - m[2][0] * 45)); }
+  if (frames == 320 || frames == 400 || frames == 440) { char path[64]; sprintf(path, "zVisuals-trade-%d.bmp", frames); Post_Save(path); }
+#endif
+}
 void __fastcall Render_h(void*, void*);
 static auto Hook_Render = Union::CreateHook((void*)At(0x0063DBE0, 0x006C86A0), &Render_h, Union::HookType::Hook_Detours);
 void __fastcall Render_h(void* self, void* edx) {
@@ -1025,16 +1077,16 @@ void __fastcall Render_h(void* self, void* edx) {
   const bool down = (GetAsyncKeyState(VK_F8) & 0x8000) && GetActiveWindow();
   static bool said = false;
   if (Post_Is11() && ogame && ogame->GetGameWorld()) { Hang11_World(zSTRING(ogame->GetGameWorld()->GetWorldFilename()).ToChar()); oCNpc* const n = oCNpc::player ? oCNpc::player->GetFocusNpc() : nullptr; Hang11_Looking(n ? zSTRING(n->GetInstanceName()).ToChar() : ""); }
-  if (!said && Hang11_Careful() && screen) { said = true; screen->PrintTimedCX(600, zSTRING("zVisuals: the graphics card stopped last time. This start is slower and looks for the cause"), 9000, nullptr); }
+  if (!said && Hang11_Careful() && screen) { said = true; screen->PrintTimedCX(600, zSTRING(Polish() ? "zVisuals: karta graficzna ostatnio si\xEA zatrzyma\xB3" "a. Ten start jest wolniejszy i szuka przyczyny" : "zVisuals: the graphics card stopped last time. This start is slower and looks for the cause"), 9000, nullptr); }
   // without memory it cannot switch anything on, and says why
-  if (down && !held && roomMade) { on = true; if (screen) screen->PrintTimedCX(600, zSTRING("zVisuals: waiting, the game is out of memory. A save and a restart help"), 4000, nullptr); }
-  else if (down && !held) { on = !on; if (screen) screen->PrintTimedCX(600, zSTRING(on ? "zVisuals: on" : "zVisuals: off"), 1500, nullptr); }
+  if (down && !held && roomMade) { on = true; if (screen) screen->PrintTimedCX(600, zSTRING(Polish() ? "zVisuals: czeka, bo grze brakuje pami\xEA" "ci. Pomo\xBF" "e zapis i ponowny start" : "zVisuals: waiting, the game is out of memory. A save and a restart help"), 4000, nullptr); }
+  else if (down && !held) { on = !on; if (screen) screen->PrintTimedCX(600, zSTRING(Polish() ? (on ? "zVisuals: w\xB3\xB9" "czone" : "zVisuals: wy\xB3\xB9" "czone") : on ? "zVisuals: on" : "zVisuals: off"), 1500, nullptr); }
   held = down;
   // the panel changes it as well
   static bool enabled = g_wanted.on;
   if (g_wanted.on != enabled) on = enabled = g_wanted.on;
   Panel_Frame();
-  Traces_Frame();
+  { Cost work(COST_FIGHT); Traces_Frame(); }
   if (TestHour() >= 0 && ogame && ogame->GetWorldTimer()) {
     int& frames = g_testFrame;
     // monsters do not wait until the pictures are done
@@ -1071,6 +1123,7 @@ void __fastcall Render_h(void* self, void* edx) {
   static const int offAt = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_OFFAT", v, sizeof(v)) > 0 ? atoi(v) : 0; }();
   if (offAt && g_testIn >= offAt && g_testIn < offAt + 40) on = false;
   Use(on);
+  if (on && Panel_Probe()) Use(false);
   const bool out = Memory_Out();
   if (out) { Use(false); if (!roomMade) Post_Free(); }
   roomMade = out;
@@ -1094,9 +1147,10 @@ void __fastcall Render_h(void* self, void* edx) {
       all.clear();
     }
   }
-  Impact_Frame();
+  { Cost work(COST_FIGHT); Impact_Frame(); }
   if (TestTake() >= 0) TakeItem();
   Hook_Render(self, edx);
+  TradeTest();
   // every single picture, with the interface
   if (TestTake() >= 0 && g_testFrame >= 400 && g_testFrame < 400 + TestTake()) { char path[64]; sprintf(path, "zVisuals-f%04d.bmp", g_testFrame - 400); Post_Save(path, true); }
 }
@@ -1263,8 +1317,9 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
     return;
   }
   // under GD3D11 limbs that were cut off are gone for as long as the world is drawn
-  struct Folded { Folded() { Wounds_Fold(); } ~Folded() { Wounds_Unfold(); } } folded;
+  struct Folded { Folded() { Cost work(COST_BODIES); Wounds_Fold(); } ~Folded() { Cost work(COST_BODIES); Wounds_Unfold(); } } folded;
   SeeFar();
+  TourTest();
   zMAT4 before{};
   zCVob* const eyes = Film() >= 0 && ogame && world == ogame->GetGameWorld() ? camera.connectedVob : nullptr;
   if (eyes) {
@@ -1277,10 +1332,13 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   if (still) { seen = still->trafoObjToWorld; GoTest(); GoFlat(); TellWays(); StillCamera(still->trafoObjToWorld); ZooCamera(still->trafoObjToWorld); GroundCamera(still->trafoObjToWorld); StrollCamera(still->trafoObjToWorld); WoundCamera(still->trafoObjToWorld); }
   struct Back { zCVob* v; zMAT4& m; ~Back() { if (v) v->trafoObjToWorld = m; } } back{ still, seen };
   const bool ours = g_set.shader && ogame && world == ogame->GetGameWorld();
+  // what the game costs alone
+  if (!ours) Post_Measure(false);
   if (ours) {
     g_camera = &camera;
     Post_Ready();
     Post_Begin();
+    Cost work(COST_LAMPS);
     // the lights for the relief
     const Sun sun = SunNow(camera, 1, 1);
     g_lamps = LampsNow(camera);
@@ -1288,8 +1346,8 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
     const Place place = PlaceNow(camera);
     g_wetNow = place.weather[1];
     g_place = place;
-    Life_Frame(place, lamps);
-    Post_World(place);
+    { Cost life(COST_LIFE); Life_Frame(place, lamps); }
+    { Cost surfaces(COST_SURFACES); Post_World(place); }
     g_personShadows = g_set.sunShadows > 0 && place.clouds[3] * place.rain[3] > 0.05f;
     const float light[4] = { sun.way[0], sun.way[1], sun.way[2], place.clouds[3] * SunOpen() * (1 - 0.7f * place.clouds[1]) };
     float lamp[4] = { 0, 0, 0, 1 };
@@ -1300,7 +1358,7 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   // At the end of its drawing the engine moves the camera on for the next picture. What comes after that still belongs to this one
   Place seenPlace{};
   Sun seenSun{};
-  auto remember = [&] { if (!ours) return; const View eye = Eye(); seenSun = SunNow(camera, eye.halfWidth, eye.halfHeight); seenPlace = PlaceNow(camera); };
+  auto remember = [&] { if (!ours) return; Cost work(COST_LAMPS); const View eye = Eye(); seenSun = SunNow(camera, eye.halfWidth, eye.halfHeight); seenPlace = PlaceNow(camera); };
   g_early = false;
   // for tests: ZVISUALS_SHORE = stand at the nearest shore and look down at it
   static const bool shore = GetEnvironmentVariableA("ZVISUALS_SHORE", nullptr, 0) > 0;
@@ -1328,6 +1386,7 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
     const GivesWay gives;
     Watch watch("world with early");
     Hook_WorldRender(world, edx, camera);
+    if (!ours) Post_Measure(true);
   }
   struct End { ~End() { Post_End(); } } end;
   static bool loading = false;
@@ -1343,7 +1402,7 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
     if (NestTest() != 1) { g_camera = nullptr; return; }
   }
   if (TestHour() >= 0 && ogame && world == ogame->GetGameWorld()) SunNow(camera, 1, 1);
-  if (ours && !Post_Is11()) { g_camera = &camera; const View eye = Eye(); Post_Late(eye, seenSun, seenPlace); }
+  if (ours && !Post_Is11()) { g_camera = &camera; const View eye = Eye(); Post_Late(eye, seenSun, seenPlace); Post_Interface(); }
   if (Post_Is11()) Post_End();
   static const bool above = GetEnvironmentVariableA("ZVISUALS_UP", nullptr, 0) > 0;
   if (above && ours && g_testFrame % 150 == 100) Log("TEST from above: far clip %.0f, fog %.0f to %.0f", camera.farClipZ, seenPlace.sea[1], seenPlace.sea[2]);
@@ -1395,26 +1454,44 @@ static void DrawWater(zCRnd_D3D* renderer, void* edx, const View& eye, const Sun
     if (!p || !p->material || p->material->matGroup != zMAT_GROUP_WATER) return 0;
     return Scene_IsSea(p) ? 2 : 1;
   };
-  auto isWater = [&](zCRndAlphaSortObject* o) { return kind(o) != 0; };
-  // water that falls has been drawn already, better than the game does it
-  if (Post_HasRock() && Falls_Any() && drawn == 0) {
-    int gone = 0;
-    for (int i = 0; i < MAXBUCKETS; i++) for (zCRndAlphaSortObject** o = &bucket[i]; *o;) {
-      if (*(void***)*o == kWorldPoly && ((WorldPoly*)*o)->poly && (Scene_IsFall(((WorldPoly*)*o)->poly) || Scene_IsSplash(((WorldPoly*)*o)->poly))) { *o = (*o)->nextSortObject; gone++; }
-      else o = &(*o)->nextSortObject;
+  // One walk over the list does all: water that falls has been drawn already, better than the game does it, so it goes. The height of the nearest lake is needed for its
+  // wet shore. And each kind of water gets a list of its own
+  Post_WaterTurn(place);
+  const bool falls = drawn == 0 && Post_HasRock() && Falls_Any(), split = drawn == 0 && Post_WaterCan();
+  static zCRndAlphaSortObject* lists[3][MAXBUCKETS];
+  int counts[3] = {}, gone = 0;
+  float lake = -1e6f, nearest = 3500, nearestSea = 1e6f;
+  for (int i = 0; i < MAXBUCKETS; i++) {
+    zCRndAlphaSortObject** ends[3] = { &lists[0][i], &lists[1][i], &lists[2][i] }, ** at = &bucket[i];
+    while (zCRndAlphaSortObject* const o = *at) {
+      if (*(void***)o != kWorldPoly) { if (split) { *ends[0] = o; ends[0] = &o->nextSortObject; } counts[0]++; at = &o->nextSortObject; continue; }
+      zCPolygon* const p = ((WorldPoly*)o)->poly;
+      static const WaterPolygon none{};
+      const WaterPolygon& w = p ? Scene_Water(p) : none;
+      if (falls && w.falls) { *at = o->nextSortObject; gone++; continue; }
+      const int what = w.kind;
+      counts[what]++;
+      if (split) { *ends[what] = o; ends[what] = &o->nextSortObject; }
+      at = &o->nextSortObject;
+      if (!what || !w.flat) continue;
+      float away = 0;
+      for (int c = 0; c < 2; c++) { const float e = place.world[c * 2][3], d = std::max(std::max(w.lo[c] - e, e - w.hi[c]), 0.0f); away += d * d; }
+      away = sqrtf(away);
+      if (what == 2) nearestSea = std::min(nearestSea, away);
+      else if (away < nearest) { nearest = away; lake = w.y; }
     }
-    waiting -= gone;
+    if (split) for (auto** end : ends) *end = nullptr;
   }
-  int water = 0;
-  for (auto* o : bucket) for (; o; o = o->nextSortObject) water += isWater(o);
+  waiting -= gone;
+  const int water = counts[1] + counts[2];
   if (TestHour() >= 0 && g_testFrame % 150 == 140) {
     int all = 0, polys = 0, groups[8] = {}; std::string names;
-    for (auto* o : bucket) for (; o; o = o->nextSortObject) {
+    for (int l = 0; l < (split ? 3 : 1); l++) for (auto* o : split ? lists[l] : bucket) for (; o; o = o->nextSortObject) {
       all++;
       if (*(void***)o == kWorldPoly) { polys++; auto* p = ((WorldPoly*)o)->poly; if (p && p->material) { groups[p->material->matGroup & 7]++; if (names.size() < 150 && p->material->texture && names.find(p->material->texture->GetObjectName().ToChar()) == std::string::npos) names += std::string(" ") + p->material->texture->GetObjectName().ToChar(); } }
     }
     std::unordered_map<std::string, int> near_;
-    for (auto* o : bucket) for (; o; o = o->nextSortObject) if (const int what = kind(o)) {
+    for (int l = 0; l < (split ? 3 : 1); l++) for (auto* o : split ? lists[l] : bucket) for (; o; o = o->nextSortObject) if (const int what = kind(o)) {
       auto* p = ((WorldPoly*)o)->poly;
       float lo = 1e9f, hi = -1e9f, away = 1e9f;
       for (int k = 0; k < p->polyNumVert; k++) { const auto& v = p->vertex[k]->position; lo = std::min(lo, v[1]); hi = std::max(hi, v[1]); away = std::min(away, hypotf(v[0] - place.world[0][3], v[2] - place.world[2][3])); }
@@ -1425,52 +1502,30 @@ static void DrawWater(zCRnd_D3D* renderer, void* edx, const View& eye, const Sun
     for (auto& n : near_) Log("TEST water near: %d of %s", n.second, n.first.c_str());
     Log("TEST see-through: %d, of the world %d (%d waiting, %d drawn), water %d, groups %d %d %d %d %d %d %d,%s", all, polys, waiting, drawn, water, groups[0], groups[1], groups[2], groups[3], groups[4], groups[5], groups[6], names.c_str());
   }
-  // the height of the nearest lake, for its wet shore
-  float lake = -1e6f, nearest = 3500, nearestSea = 1e6f;
-  for (auto* o : bucket) for (; o; o = o->nextSortObject) if (const int what = kind(o)) {
-    const zCPolygon* p = ((WorldPoly*)o)->poly;
-    if (!p->vertex || fabsf(p->polyPlane.normal[1]) < 0.95f) continue;
-    float lo[2] = { 1e9f, 1e9f }, hi[2] = { -1e9f, -1e9f }, away = 0;
-    for (int k = 0; k < p->polyNumVert; k++) for (int c = 0; c < 2; c++) { const float v = p->vertex[k]->position[c * 2]; lo[c] = std::min(lo[c], v); hi[c] = std::max(hi[c], v); }
-    for (int c = 0; c < 2; c++) { const float e = place.world[c * 2][3], d = std::max({ lo[c] - e, e - hi[c], 0.0f }); away += d * d; }
-    away = sqrtf(away);
-    if (what == 2) nearestSea = std::min(nearestSea, away);
-    else if (away < nearest) { nearest = away; lake = p->vertex[0]->position[1]; }
-  }
   // a pond as high as the sea has no surf
-  Post_Shore(fabsf(lake - place.sea[3]) < 100 && nearest < nearestSea ? -1e6f : place.sea[3], lake);
-  if (!water) { if (g_set.materials > 0 || Scene_WaterNear(place.world[0][3], place.world[2][3])) Post_LookAround(eye, place); return; }
-  for (int wanted = 1; wanted <= 2; wanted++) {
-    int count = 0;
-    for (auto* o : bucket) for (; o; o = o->nextSortObject) count += kind(o) == wanted;
-    if (!count) continue;
-    if (drawn != 0 || !Post_WaterBegin(eye, place)) return;
-
-    zCRndAlphaSortObject* rest[MAXBUCKETS];
-    for (int i = 0; i < MAXBUCKETS; i++) {
-      zCRndAlphaSortObject* o = bucket[i], ** toWater = &bucket[i], ** toRest = &rest[i];
-      while (o) {
-        zCRndAlphaSortObject* const next = o->nextSortObject;
-        auto**& to = kind(o) == wanted ? toWater : toRest;
-        *to = o;
-        to = &o->nextSortObject;
-        o = next;
-      }
-      *toWater = nullptr;
-      *toRest = nullptr;
-    }
+  const float here_[3] = { place.world[0][3], place.world[1][3], place.world[2][3] };
+  Post_Shore(fabsf(lake - place.sea[3]) < 100 && nearest < nearestSea ? -1e6f : Scene_SeaNear(here_), lake);
+  bool shown = false;
+  if (split) for (int wanted = 1; wanted <= 2; wanted++) {
+    if (!counts[wanted]) continue;
+    Cost ours_(-1);
+    const bool hidden = Post_WaterHidden(wanted), begun = !hidden && Post_WaterBegin(eye, place);
+    shown |= begun;
     // the engine draws polygons in heaps, and the last heap when it has seen as many as it knows of
     const int all = waiting, polys = renderer->xd3d_numAlphaPolys;
-    waiting = count;
-    Hook_SeeThrough(renderer, edx);
-    waiting = all - count;
+    memcpy(bucket, lists[wanted], sizeof(lists[wanted]));
+    waiting = counts[wanted];
+    { Cost game(-1); Post_WaterAsk(wanted, true); Hook_SeeThrough(renderer, edx); Post_WaterAsk(wanted, false); }
+    waiting = all - counts[wanted];
     drawn = 0;
     renderer->xd3d_numAlphaPolys = polys;
-    for (int i = 0; i < MAXBUCKETS; i++) bucket[i] = rest[i];
+    memcpy(bucket, lists[0], sizeof(lists[0]));
+    if (!begun) { Post_WaterPlain(); continue; }
     Place here = place;
     if (wanted == 1) here.sea[3] = -1e6f;
     Post_WaterEnd(eye, sun, here);
   }
+  if (!shown && (g_set.materials > 0 || water || Scene_WaterNear(place.world[0][3], place.world[2][3]))) { Cost ours_(-1); Post_LookAround(eye, place); }
 }
 
 // ================================================================ the same for GD3D11, called by Post11.cpp
@@ -1492,7 +1547,7 @@ void Post11_Early() {
   const float at[3] = { place.world[0][3], place.world[1][3], place.world[2][3] };
   float seaAway = 0, lakeAway = 0;
   const float lake = Scene_Lake(at, place.sea[3], &seaAway, &lakeAway);
-  Post_Shore(fabsf(lake - place.sea[3]) < 100 && lakeAway < seaAway ? -1e6f : place.sea[3], lake);
+  Post_Shore(fabsf(lake - place.sea[3]) < 100 && lakeAway < seaAway ? -1e6f : Scene_SeaNear(at), lake);
   Post_Early(eye, SunNow(*g_camera, eye.halfWidth, eye.halfHeight), g_lamps, place);
   // the picture and the distances before there is water
   if (!Post_WaterBegin(eye, place)) Post_LookAround(eye, place);
@@ -1516,11 +1571,13 @@ void __fastcall SeeThrough_h(void* renderer, void* edx) {
   if (g_camera && !g_early && !Post_Is11() && ByTheWorld(from)) {
     g_early = true;
     const View eye = Eye();
+    const int was = g_costing ? Cost_Switch(COST_LAMPS) : -1;
     const Sun sun = SunNow(*g_camera, eye.halfWidth, eye.halfHeight);
     const Lamps& lamps = g_lamps;
     const Place place = PlaceNow(*g_camera);
+    if (g_costing) Cost_Switch(was);
     Post_Early(eye, sun, lamps, place);
-    DrawWater((zCRnd_D3D*)renderer, edx, eye, sun, place);
+    { Cost list(COST_WATERLIST); DrawWater((zCRnd_D3D*)renderer, edx, eye, sun, place); }
     Post_Mist(eye, place);
   }
   Hook_SeeThrough(renderer, edx);
@@ -1644,6 +1701,7 @@ static auto Hook_VobRender = Union::CreateHook((void*)At(0x005D6090, 0x006015D0)
 void __fastcall Pack_h(void*, void*, void*);
 static auto Hook_Pack = Union::CreateHook((void*)At(0x005B2D60, 0x005D9700), &Pack_h, Union::HookType::Hook_Detours);
 void __fastcall Pack_h(void* manager, void* polygons, void* shader) {
+  Cost work(g_camera ? COST_SURFACES : -1);
   // our waterfall has foam of its own: the torn splashes of the game would stand in front of it
   if (g_camera && Post_HasRock()) {
     auto& list = *(zCArray<zCPolygon*>*)polygons;
@@ -1666,7 +1724,7 @@ void __fastcall Pack_h(void* manager, void* polygons, void* shader) {
   if (relief && g_set.wind > 0) { auto& list = *(zCArray<zCPolygon*>*)polygons; leaves = list.GetNum() > 0 && list[0] ? LeafOf(list[0]->material) : 0; }
   const float nowhere[4] = {};
   if (leaves > 0) Post_Plant(nowhere, leaves, true);
-  Hook_Pack(manager, polygons, shader);
+  { Cost game(-1); Hook_Pack(manager, polygons, shader); }
   if (leaves > 0) Post_Plant(nullptr, 0, false);
   if (relief) { Post_Relief(0, 0, 0); Post_Picture(nullptr, false, false); }
 }
@@ -1704,6 +1762,7 @@ static float LeafOf(zCMaterial* material) {
   return known[texture] = much;
 }
 static int DrawVob(zCVob* vob, zTRenderContext& context) {
+  Cost work(!g_camera ? -1 : vob->type == zVOB_TYPE_NSC ? COST_BODIES : COST_SURFACES);
   float depth = 0;
   // things that stand around get depth. People only get gloss and the folds of their clothes, and items nothing
   if (g_camera && !g_early && g_set.relief > 0 && vob->visual && vob->type != zVOB_TYPE_ITEM) {
@@ -1766,7 +1825,8 @@ static int DrawVob(zCVob* vob, zTRenderContext& context) {
   }
   if (hurt && FromCamera(vob) < 1700) Post_Round(FromCamera(vob) < 700 ? 2 : 1);
   else if (g_set.round > 0 && (body || tree)) { const float far_ = FromCamera(vob) / std::max(g_set.round, 0.25f); Post_Round(tree ? (far_ < 1500 ? 1 : 0) : far_ < 450 ? 2 : far_ < 1700 ? 1 : 0); }
-  const int result = Hook_VobRender(vob, context);
+  int result;
+  { Cost game(-1); result = Hook_VobRender(vob, context); }
   Post_Round(0);
   if (body) { Wounds_End(); Post_Body(-1, nullptr, false); }
   if (plant) Post_Plant(nullptr, 0, false);

@@ -76,6 +76,7 @@ namespace ENGINE {
   // Memory.cpp: room for the graphics driver
   void Memory_Start();
   // nothing new should grow
+  bool Memory_Scarce();
   bool Memory_Tight();
   // for each picture: our effects have to make room
   bool Memory_Out();
@@ -85,6 +86,10 @@ namespace ENGINE {
   void SetWeather(int kind);
   void Panel_Frame();
   bool Panel_Open();
+  // switches something off for a few pictures to see what it costs. true: all of zVisuals
+  bool Panel_Probe();
+  // the language of the scripts of the game
+  bool Polish();
   // everything that we have in video memory goes
   void Post_Free();
 
@@ -157,15 +162,25 @@ namespace ENGINE {
   void Post_End();
   // around a small world with a camera of its own that is drawn inside of the picture
   void Post_Aside(bool begin);
+  // a picture without any of our effects: only the clock
+  void Post_Measure(bool done);
   // while water is drawn: it leaves its distance in the depth map. False = there is no depth map, draw as usual
   bool Post_WaterBegin(const View& eye, const Place& place);
   void Post_LookAround(const View& eye, const Place& place);
+  // which of the water can be seen at all. kind: 1 = lakes, 2 = the sea
+  bool Post_WaterCan();
+  void Post_WaterTurn(const Place& place);
+  bool Post_WaterHidden(int kind);
+  void Post_WaterAsk(int kind, bool begin);
+  void Post_WaterPlain();
   void Post_Mist(const View& eye, const Place& place);
   void Post_WaterEnd(const View& view, const Sun& sun, const Place& place);
   // GD3D11 only: grass, stones, rocks and so on, before the light
   void Post_Solid(const View& view, const Sun& sun, const Place& place);
   // when the whole world has been drawn
   void Post_Late(const View& view, const Sun& sun, const Place& place);
+  // the last thing of the world: nothing of it is in front of the interface
+  void Post_Interface();
   // for tests: writes the picture as it is now to a file (.bmp)
   // for tests (ZVISUALS_TIMES): says when a part of the work takes long
   // ZVISUALS_DIRECT=1, for tests: large buffers that DXVK can write into without a second copy

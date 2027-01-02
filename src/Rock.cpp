@@ -47,6 +47,8 @@ void Buffers_Next() {
   g_sentNow = 0;
   size_t all = 0;
   for (const Shelved& s : g_shelf) all += s.size;
+  static const bool tell = GetEnvironmentVariableA("ZVISUALS_MEMLOG", nullptr, 0) > 0;
+  if (tell && g_bufferPicture % 100 == 0) { size_t used = 0; for (const auto& s : g_sizes) used += s.second; Log("MEM large buffers: %u with %u MB, shelf %u MB", (unsigned)g_sizes.size(), (unsigned)(used >> 20), (unsigned)(all >> 20)); }
   while (!g_shelf.empty() && (all > 16u << 20 || Memory_Tight())) { all -= g_shelf.front().size; g_shelf.front().buffer->Release(); g_shelf.erase(g_shelf.begin()); }
 }
 bool Buffers_Room() { return g_sentNow < 2000000; }

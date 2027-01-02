@@ -667,28 +667,39 @@ static void Small(Beast& b, float dt) {
 struct Frame { P3 at, x, y, z; float s; P3 To(float a, float b, float c) const { return at + x * (a * s) + y * (b * s) + z * (c * s); } P3 Way(P3 d) const { return UnitP(x * d.x + y * d.y + z * d.z); } };
 static std::vector<ClutterPoint>* g_solidTo = nullptr, * g_veilTo = nullptr;
 static float g_shine = 1;
-static void Corner3(P3 p, P3 n, float u, float v, int kind, float own, P3 c) {
+static DWORD Tone3(P3 c) {
   const float grey = c.x * 0.3f + c.y * 0.59f + c.z * 0.11f;
   c = MixP({ grey, grey, grey }, c, 0.62f) * 0.88f;
-  g_solidTo->push_back({ p.x, p.y, p.z, Pack4(n.x * 0.5f + 0.5f, n.y * 0.5f + 0.5f, n.z * 0.5f + 0.5f, 0), Pack4(u, v, kind / 255.0f, own), Pack4(c.x, c.y, c.z, g_shine) }); }
+  return Pack4(c.x, c.y, c.z, g_shine);
+}
+static DWORD Way3(P3 n) { return Pack4(n.x * 0.5f + 0.5f, n.y * 0.5f + 0.5f, n.z * 0.5f + 0.5f, 0); }
+static void Corner3(P3 p, P3 n, float u, float v, int kind, float own, P3 c) { g_solidTo->push_back({ p.x, p.y, p.z, Way3(n), Pack4(u, v, kind / 255.0f, own), Tone3(c) }); }
 // rows from the tail to the nose: place along it, height, half width, half height. tints: a color for each row, or nothing
 static void Hull(const Frame& f, const float (*rows)[4], int count, int sides, P3 back, P3 belly, float own, const P3* tints = nullptr) {
-  static std::vector<P3> at, n, c;
-  at.clear(); n.clear(); c.clear();
+  // each corner is worked out once, and used by up to six triangles
+  static std::vector<ClutterPoint> ring;
+  static std::vector<std::vector<std::pair<float, float>>> turns(32);
+  auto& turn = turns[sides & 31];
+  if ((int)turn.size() != sides) { turn.clear(); for (int i = 0; i < sides; i++) { const float t = (i + 0.5f) * 6.2831853f / sides; turn.push_back({ cosf(t), sinf(t) }); } }
+  ring.clear();
   for (int r = 0; r < count; r++) {
     const int a = std::max(r - 1, 0), b = std::min(r + 1, count - 1);
     const float dz = std::max(rows[b][0] - rows[a][0], 0.01f), slope = -((rows[b][2] + rows[b][3]) - (rows[a][2] + rows[a][3])) * 0.5f / dz;
     for (int i = 0; i < sides; i++) {
-      const float t = (i + 0.5f) * 6.2831853f / sides, co = cosf(t), si = sinf(t);
-      at.push_back(f.To(co * rows[r][2], rows[r][1] + si * rows[r][3], rows[r][0]));
-      n.push_back(f.Way({ co * rows[r][3], si * rows[r][2], slope * std::max(rows[r][2], 0.03f) }));
-      const P3 own_ = MixP(belly, back, std::clamp((si + 0.75f) * 0.85f, 0.0f, 1.0f));
-      c.push_back(tints ? tints[r] * (0.70f + 0.30f * si) : own_);
+      const float co = turn[i].first, si = turn[i].second;
+      const P3 at = f.To(co * rows[r][2], rows[r][1] + si * rows[r][3], rows[r][0]);
+      const P3 color = tints ? tints[r] * (0.70f + 0.30f * si) : MixP(belly, back, std::clamp((si + 0.75f) * 0.85f, 0.0f, 1.0f));
+      ring.push_back({ at.x, at.y, at.z, Way3(f.Way({ co * rows[r][3], si * rows[r][2], slope * std::max(rows[r][2], 0.03f) })), 0, Tone3(color) });
     }
   }
+  const size_t begin = g_solidTo->size();
+  g_solidTo->resize(begin + (count - 1) * sides * 6);
+  ClutterPoint* to = g_solidTo->data() + begin;
   for (int r = 0; r + 1 < count; r++) for (int i = 0; i < sides; i++) {
     const int j = (i + 1) % sides, q[4] = { r * sides + i, r * sides + j, (r + 1) * sides + j, (r + 1) * sides + i };
-    for (int k : { 0, 1, 2, 0, 2, 3 }) Corner3(at[q[k]], n[q[k]], ((k == 0 || k == 3 ? i : i + 1) / (float)sides), 1 - (r + (k > 1 ? 1 : 0)) / (float)(count - 1), FUR, own, c[q[k]]);
+    const float u0 = i / (float)sides, u1 = (i + 1) / (float)sides, v0 = 1 - r / (float)(count - 1), v1 = 1 - (r + 1) / (float)(count - 1);
+    const DWORD what[4] = { Pack4(u0, v0, FUR / 255.0f, own), Pack4(u1, v0, FUR / 255.0f, own), Pack4(u1, v1, FUR / 255.0f, own), Pack4(u0, v1, FUR / 255.0f, own) };
+    for (int k : { 0, 1, 2, 0, 2, 3 }) { *to = ring[q[k]]; to->what = what[k]; to++; }
   }
 }
 // a leg: three sides are enough
@@ -1049,7 +1060,9 @@ void Life_Zoo(const float at[3], const float ahead[3], const float side[3]) {
   Log("TEST zoo: %d animals", (int)g_beasts.size());
 }
 
+bool g_lifeRests = false;
 void Life_Frame(const Place& place, const Lamps& lamps) {
+  if (g_lifeRests) return;
   if (g_set.life <= 0) { if (!Zoo()) g_beasts.clear(); return; }
   static double last = 0;
   const double now = Marks_Time();

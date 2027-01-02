@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <vector>
+#include <unordered_map>
 #include <smmintrin.h>
 #include <intrin.h>
 #include "Scene.h"
@@ -35,106 +36,194 @@ static void Fetch(void* to, const void* from, size_t bytes) {
 static std::vector<RoundPoint> g_from, g_to;
 static std::vector<int> g_corners, g_next;
 
-// one step: each triangle becomes four
-static void Finer() {
-  const int count = (int)g_from.size();
+// What belongs to what in a mesh is the same in each picture, only its corners move. So it is found once and kept: corners at the same place, edges, and
+// the triangles that come out
+struct Mesh {
+  std::vector<int> corners, same, uses, sides, a, b, out;
+  // the new corners: between which two, and on which edge
+  struct Middle { int a, b, edge; };
+  std::vector<Middle> middles;
+  std::vector<BYTE> used;
+  // the same for the second step
+  Mesh* finer = nullptr;
+  unsigned seen = 0;
+  int points = 0;
+  size_t Bytes() const { return (corners.size() + same.size() + uses.size() + sides.size() + a.size() + b.size() + out.size()) * 4 + used.size() + middles.size() * sizeof(Middle) + sizeof(Mesh); }
+  ~Mesh() { delete finer; }
+};
+static std::unordered_map<unsigned long long, Mesh*> g_meshes;
+static size_t g_meshBytes = 0;
+static unsigned g_meshTime = 0;
+
+static size_t BytesOf(const Mesh* m) { size_t n = 0; for (; m; m = m->finer) n += m->Bytes(); return n; }
+static void Connect(Mesh& mesh, const std::vector<int>& corners, const std::vector<RoundPoint>& from) {
+  const int count = (int)from.size(), triangles = (int)corners.size() / 3;
+  mesh.points = count;
+  mesh.corners = corners;
   // corners at the same place
-  static std::vector<int> table, same;
+  static std::vector<int> table, places;
+  std::vector<int>& same = mesh.same;
   int size = 64;
   while (size < count * 2) size <<= 1;
   table.assign(size, -1);
   same.resize(count);
   for (int i = 0; i < count; i++) {
-    const int k[3] = { (int)floorf(g_from[i].at[0] * 50 + 0.5f), (int)floorf(g_from[i].at[1] * 50 + 0.5f), (int)floorf(g_from[i].at[2] * 50 + 0.5f) };
+    const int k[3] = { (int)floorf(from[i].at[0] * 50 + 0.5f), (int)floorf(from[i].at[1] * 50 + 0.5f), (int)floorf(from[i].at[2] * 50 + 0.5f) };
     unsigned h = (unsigned)k[0] * 73856093u ^ (unsigned)k[1] * 19349663u ^ (unsigned)k[2] * 83492791u;
     h ^= h >> 15;
     for (h &= size - 1;; h = (h + 1) & (size - 1)) {
       const int o = table[h];
       if (o < 0) { table[h] = i; same[i] = i; break; }
-      const float dx = g_from[o].at[0] - g_from[i].at[0], dy = g_from[o].at[1] - g_from[i].at[1], dz = g_from[o].at[2] - g_from[i].at[2];
+      const float dx = from[o].at[0] - from[i].at[0], dy = from[o].at[1] - from[i].at[1], dz = from[o].at[2] - from[i].at[2];
       if (dx * dx + dy * dy + dz * dz < 0.0008f) { same[i] = o; break; }
     }
   }
-  struct Mean { float n[3], least; };
-  static std::vector<Mean> means;
-  means.assign(count, { { 0, 0, 0 }, 1 });
-  const int triangles = (int)g_corners.size() / 3;
-  static std::vector<float> flat;
-  flat.resize(triangles * 3);
-  for (int t = 0; t < triangles; t++) {
-    const float* a = g_from[g_corners[t * 3]].at, * b = g_from[g_corners[t * 3 + 1]].at, * c = g_from[g_corners[t * 3 + 2]].at;
-    const float x[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, y[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
-    float n[3] = { x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0] };
-    const float l = std::max(sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]), 1e-6f);
-    // the triangles of a mesh may be turned either way, its normals tell which
-    const float* m = g_from[g_corners[t * 3]].n;
-    const float s = (n[0] * m[0] + n[1] * m[1] + n[2] * m[2] < 0 ? -1 : 1) / l;
-    for (int k = 0; k < 3; k++) { flat[t * 3 + k] = n[k] * s; for (int c2 = 0; c2 < 3; c2++) means[same[g_corners[t * 3 + c2]]].n[k] += g_from[g_corners[t * 3 + c2]].n[k]; }
-  }
-  for (Mean& m : means) { const float l = std::max(sqrtf(m.n[0] * m.n[0] + m.n[1] * m.n[1] + m.n[2] * m.n[2]), 1e-6f); for (float& v : m.n) v /= l; }
-  for (int t = 0; t < triangles; t++) for (int c = 0; c < 3; c++) { Mean& m = means[same[g_corners[t * 3 + c]]]; m.least = std::min(m.least, m.n[0] * flat[t * 3] + m.n[1] * flat[t * 3 + 1] + m.n[2] * flat[t * 3 + 2]); }
+  mesh.uses.assign(count, 0);
+  for (int c : corners) mesh.uses[c]++;
   // edges
-  struct Edge { int a, b, used; };
-  static std::vector<Edge> edges;
-  static std::vector<int> places;
   int room = 64;
   while (room < triangles * 6) room <<= 1;
   places.assign(room, -1);
-  edges.clear();
-  auto find = [&](int i, int j) -> int {
-    int a = same[i], b = same[j];
+  mesh.a.clear(); mesh.b.clear(); mesh.used.clear();
+  mesh.sides.resize(triangles * 3);
+  for (int t = 0; t < triangles; t++) for (int c = 0; c < 3; c++) {
+    int a = same[corners[t * 3 + c]], b = same[corners[t * 3 + (c + 1) % 3]];
     if (a > b) std::swap(a, b);
     unsigned h = (unsigned)a * 2654435761u ^ (unsigned)b * 40503u * 65537u;
     h ^= h >> 13;
+    int e = -1;
     for (h &= room - 1;; h = (h + 1) & (room - 1)) {
-      if (places[h] < 0) { places[h] = (int)edges.size(); edges.push_back({ a, b, 0 }); return places[h]; }
-      const Edge& e = edges[places[h]];
-      if (e.a == a && e.b == b) return places[h];
+      if (places[h] < 0) { e = places[h] = (int)mesh.a.size(); mesh.a.push_back(a); mesh.b.push_back(b); mesh.used.push_back(0); break; }
+      if (mesh.a[places[h]] == a && mesh.b[places[h]] == b) { e = places[h]; break; }
     }
-  };
-  static std::vector<int> sides;
-  sides.resize(triangles * 3);
-  for (int t = 0; t < triangles; t++) for (int c = 0; c < 3; c++) edges[sides[t * 3 + c] = find(g_corners[t * 3 + c], g_corners[t * 3 + (c + 1) % 3])].used++;
-  // where the middle of each edge goes
-  static std::vector<float> moved;
-  moved.resize(edges.size() * 3);
-  for (size_t i = 0; i < edges.size(); i++) {
-    const Edge& e = edges[i];
-    const float* a = g_from[e.a].at, * b = g_from[e.b].at;
-    const Mean& na = means[e.a], & nb = means[e.b];
-    // sharp things stay sharp
-    const float soft = std::clamp((std::min(na.least, nb.least) - 0.02f) / 0.30f, 0.0f, 1.0f) * (e.used == 2 ? 0.85f : 0);
-    float m[3], da = 0, db = 0, l = 0;
-    for (int k = 0; k < 3; k++) { m[k] = (a[k] + b[k]) / 2; l += (a[k] - b[k]) * (a[k] - b[k]); }
-    for (int k = 0; k < 3; k++) { da += (m[k] - a[k]) * na.n[k]; db += (m[k] - b[k]) * nb.n[k]; }
-    float way[3], w = 0;
-    for (int k = 0; k < 3; k++) { way[k] = -(da * na.n[k] + db * nb.n[k]) * 0.5f * soft; w += way[k] * way[k]; }
-    const float most = sqrtf(l) * 0.16f, f = w > most * most ? most / sqrtf(w) : 1;
-    for (int k = 0; k < 3; k++) moved[i * 3 + k] = m[k] + way[k] * f;
+    mesh.sides[t * 3 + c] = e;
+    if (mesh.used[e] < 3) mesh.used[e]++;
   }
-  g_to = g_from;
-  g_next.clear();
-  g_next.reserve(triangles * 12);
-  // the middle of an edge is shared by the two triangles only if picture and direction are the same, so each triangle gets its own
+  // Two triangles share the middle of their edge only if picture and direction are the same at it, which means that they share its ends
+  places.assign(room, -1);
+  mesh.middles.clear();
+  mesh.out.resize(triangles * 12);
   for (int t = 0; t < triangles; t++) {
-    const int* c = &g_corners[t * 3];
-    const int first = (int)g_to.size();
+    const int* c = &corners[t * 3];
+    int m[3];
     for (int s = 0; s < 3; s++) {
-      const RoundPoint& a = g_from[c[s]], & b = g_from[c[(s + 1) % 3]];
-      RoundPoint m;
-      memcpy(m.at, &moved[sides[t * 3 + s] * 3], 12);
-      float l = 0;
-      for (int k = 0; k < 3; k++) { m.n[k] = a.n[k] + b.n[k]; l += m.n[k] * m.n[k]; }
-      l = std::max(sqrtf(l), 1e-6f);
-      for (float& v : m.n) v /= l;
-      m.u = (a.u + b.u) / 2; m.v = (a.v + b.v) / 2;
-      g_to.push_back(m);
+      const int a = std::min(c[s], c[(s + 1) % 3]), b = std::max(c[s], c[(s + 1) % 3]);
+      unsigned h = (unsigned)a * 2654435761u ^ (unsigned)b * 40503u * 65537u;
+      h ^= h >> 13;
+      for (h &= room - 1;; h = (h + 1) & (room - 1)) {
+        if (places[h] < 0) { places[h] = (int)mesh.middles.size(); mesh.middles.push_back({ a, b, mesh.sides[t * 3 + s] }); break; }
+        if (mesh.middles[places[h]].a == a && mesh.middles[places[h]].b == b) break;
+      }
+      m[s] = count + places[h];
     }
-    const int all[12] = { c[0], first, first + 2, first, c[1], first + 1, first + 2, first + 1, c[2], first, first + 1, first + 2 };
-    g_next.insert(g_next.end(), all, all + 12);
+    const int all[12] = { c[0], m[0], m[2], m[0], c[1], m[1], m[2], m[1], c[2], m[0], m[1], m[2] };
+    memcpy(&mesh.out[t * 12], all, sizeof(all));
+  }
+}
+// corners that were at the same place still have to be there
+static bool Holds(const Mesh& mesh, const std::vector<RoundPoint>& from) {
+  const int count = (int)from.size();
+  for (int i = 0; i < count; i++) {
+    const int o = mesh.same[i];
+    if (o == i) continue;
+    const float dx = from[o].at[0] - from[i].at[0], dy = from[o].at[1] - from[i].at[1], dz = from[o].at[2] - from[i].at[2];
+    if (!(dx * dx + dy * dy + dz * dz < 0.0012f)) return false;
+  }
+  return true;
+}
+static Mesh* MeshOf() {
+  unsigned long long key = 14695981039346656037ull ^ g_from.size();
+  for (int c : g_corners) key = (key ^ (unsigned)c) * 1099511628211ull;
+  Mesh*& m = g_meshes[key];
+  if (m && (m->points != (int)g_from.size() || m->corners != g_corners || !Holds(*m, g_from))) { g_meshBytes -= BytesOf(m); delete m; m = nullptr; }
+  if (!m) { m = new Mesh; Connect(*m, g_corners, g_from); g_meshBytes += BytesOf(m); }
+  m->seen = ++g_meshTime;
+  Mesh* const mine = m;
+  // memory is short in this game: what has not been seen for the longest time goes
+  while (g_meshBytes > 12u << 20 && g_meshes.size() > 1) {
+    auto old = g_meshes.end();
+    for (auto it = g_meshes.begin(); it != g_meshes.end(); ++it) if (it->second != mine && (old == g_meshes.end() || it->second->seen < old->second->seen)) old = it;
+    if (old == g_meshes.end()) break;
+    g_meshBytes -= BytesOf(old->second);
+    delete old->second;
+    g_meshes.erase(old);
+  }
+  return mine;
+}
+
+static __m128 Load3(const float* p) { return _mm_movelh_ps(_mm_loadl_pi(_mm_setzero_ps(), (const __m64*)p), _mm_load_ss(p + 2)); }
+static float Dot(__m128 a, __m128 b) { const __m128 m = _mm_mul_ps(a, b); return _mm_cvtss_f32(_mm_add_ss(_mm_add_ss(m, _mm_shuffle_ps(m, m, 1)), _mm_movehl_ps(m, m))); }
+static __m128 Cross(__m128 a, __m128 b) {
+  const __m128 c = _mm_sub_ps(_mm_mul_ps(a, _mm_shuffle_ps(b, b, _MM_SHUFFLE(3, 0, 2, 1))), _mm_mul_ps(_mm_shuffle_ps(a, a, _MM_SHUFFLE(3, 0, 2, 1)), b));
+  return _mm_shuffle_ps(c, c, _MM_SHUFFLE(3, 0, 2, 1));
+}
+static __m128 Times(__m128 a, float f) { return _mm_mul_ps(a, _mm_set1_ps(f)); }
+// 1 / root, exact enough after one step
+static __m128 Inverse(__m128 v) { const __m128 r = _mm_rsqrt_ps(v); return _mm_mul_ps(_mm_mul_ps(_mm_set1_ps(0.5f), r), _mm_sub_ps(_mm_set1_ps(3), _mm_mul_ps(_mm_mul_ps(v, r), r))); }
+static __m128 Unit(__m128 v) {
+  const __m128 m = _mm_mul_ps(v, v), l = _mm_add_ss(_mm_add_ss(m, _mm_shuffle_ps(m, m, 1)), _mm_movehl_ps(m, m)), i = Inverse(_mm_max_ss(l, _mm_set_ss(1e-12f)));
+  return _mm_mul_ps(v, _mm_shuffle_ps(i, i, 0));
+}
+// one step: each triangle becomes four. The corners come from g_from and go there, the new triangles are in mesh.out
+static void Finer(const Mesh& mesh) {
+  const int count = (int)g_from.size(), triangles = (int)mesh.corners.size() / 3, edges = (int)mesh.a.size();
+  static std::vector<__m128> at, n, means, moved;
+  static std::vector<float> least, high;
+  at.resize(count); n.resize(count); moved.resize(edges);
+  means.assign(count, _mm_setzero_ps());
+  least.assign(count, 1);
+  high.assign(edges, 1e9f);
+  const int* const same = mesh.same.data(), * const corners = mesh.corners.data(), * const sides = mesh.sides.data();
+  for (int i = 0; i < count; i++) {
+    at[i] = Load3(g_from[i].at);
+    n[i] = Load3(g_from[i].n);
+    if (mesh.uses[i]) means[same[i]] = _mm_add_ps(means[same[i]], Times(n[i], (float)mesh.uses[i]));
+  }
+  for (int i = 0; i < count; i++) if (same[i] == i) means[i] = Times(means[i], 1 / std::max(sqrtf(Dot(means[i], means[i])), 1e-6f));
+  for (int t = 0; t < triangles; t++) {
+    const int* const c = corners + t * 3;
+    const __m128 a = at[c[0]], x = _mm_sub_ps(at[c[1]], a), y = _mm_sub_ps(at[c[2]], a), z = _mm_sub_ps(at[c[2]], at[c[1]]);
+    __m128 flat = Cross(x, y);
+    const float l = sqrtf(Dot(flat, flat));
+    // the triangles of a mesh may be turned either way, its normals tell which
+    flat = Times(flat, (Dot(flat, n[c[0]]) < 0 ? -1 : 1) / std::max(l, 1e-6f));
+    for (int k = 0; k < 3; k++) { const int s = same[c[k]]; least[s] = std::min(least[s], Dot(means[s], flat)); }
+    // how far the third corner of the flatter triangle beside an edge is away
+    const __m128 t0 = _mm_unpacklo_ps(x, y), t1 = _mm_unpackhi_ps(x, y), xs = _mm_movelh_ps(t0, z), ys = _mm_shuffle_ps(t0, z, _MM_SHUFFLE(1, 1, 3, 2)), zs = _mm_shuffle_ps(t1, z, _MM_SHUFFLE(2, 2, 1, 0));
+    // one below the other: x, y, z
+    alignas(16) float far_[4];
+    _mm_store_ps(far_, Times(Inverse(_mm_max_ps(_mm_add_ps(_mm_add_ps(_mm_mul_ps(xs, xs), _mm_mul_ps(ys, ys)), _mm_mul_ps(zs, zs)), _mm_set1_ps(1e-6f))), l));
+    { float* const h0 = &high[sides[t * 3]], * const h1 = &high[sides[t * 3 + 1]], * const h2 = &high[sides[t * 3 + 2]]; *h0 = std::min(*h0, far_[0]); *h1 = std::min(*h1, far_[2]); *h2 = std::min(*h2, far_[1]); }
+  }
+  // where the middle of each edge goes
+  const __m128 half = _mm_set1_ps(0.5f);
+  for (int i = 0; i < edges; i++) {
+    const int ia = mesh.a[i], ib = mesh.b[i];
+    const __m128 a = at[ia], b = at[ib], m = _mm_mul_ps(_mm_add_ps(a, b), half);
+    moved[i] = m;
+    // sharp things stay sharp
+    const float soft = mesh.used[i] == 2 ? std::clamp((std::min(least[ia], least[ib]) - 0.02f) / 0.30f, 0.0f, 1.0f) * 0.85f : 0;
+    if (soft <= 0) continue;
+    const __m128 across = _mm_sub_ps(a, b);
+    // The shaft of a staff is one long thin triangle from end to end: its ends look outwards, and it would swell like a balloon
+    const float long_ = sqrtf(Dot(across, across)), slim = std::clamp((8 - long_ / std::max(high[i], 1e-3f)) / 4, 0.0f, 1.0f);
+    if (slim <= 0) continue;
+    const __m128 way = Times(_mm_add_ps(Times(means[ia], Dot(_mm_sub_ps(m, a), means[ia])), Times(means[ib], Dot(_mm_sub_ps(m, b), means[ib]))), -0.5f * soft);
+    const float w = Dot(way, way), most = std::min(long_ * 0.16f, high[i] * 0.30f) * slim, f = w > most * most ? most / sqrtf(w) : 1;
+    moved[i] = _mm_add_ps(m, Times(way, f));
+  }
+  g_to.resize(count + mesh.middles.size());
+  memcpy(g_to.data(), g_from.data(), count * sizeof(RoundPoint));
+  RoundPoint* to = g_to.data() + count;
+  for (const Mesh::Middle& e : mesh.middles) {
+    // place, then direction, then the picture: 32 bytes
+    const RoundPoint& a = g_from[e.a], & b = g_from[e.b];
+    _mm_storeu_ps(to->at, moved[e.edge]);
+    _mm_storeu_ps(to->n, Unit(_mm_add_ps(n[e.a], n[e.b])));
+    to->u = (a.u + b.u) * 0.5f; to->v = (a.v + b.v) * 0.5f;
+    to++;
   }
   g_from.swap(g_to);
-  g_corners.swap(g_next);
 }
 
 // ---------------------------------------------------------------- wounds change the shape
@@ -357,21 +446,32 @@ bool Round_Make(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, bool indexed, I
   LARGE_INTEGER t1, t2, hz;
   QueryPerformanceCounter(&t1);
   if (!fine) return false;
-  for (int i = 0; i < g_roundLevel && g_corners.size() < 120000; i++) Finer();
-  if (g_woundCount > 0) Tear(device);
+  const std::vector<int>* triangles_ = &g_corners;
+  Mesh* mesh = MeshOf();
+  for (int i = 0; i < g_roundLevel && triangles_->size() < 120000; i++) {
+    if (i) {
+      if (mesh->finer && !Holds(*mesh->finer, g_from)) { g_meshBytes -= BytesOf(mesh->finer); delete mesh->finer; mesh->finer = nullptr; }
+      if (!mesh->finer) { mesh->finer = new Mesh; Connect(*mesh->finer, mesh->out, g_from); g_meshBytes += BytesOf(mesh->finer); }
+      mesh = mesh->finer;
+    }
+    Finer(*mesh);
+    triangles_ = &mesh->out;
+  }
+  // they are cut again there
+  if (g_woundCount > 0) { if (triangles_ != &g_corners) g_corners = *triangles_; triangles_ = &g_corners; Tear(device); }
   QueryPerformanceCounter(&t2);
   static const bool test = GetEnvironmentVariableA("ZVISUALS_PROFILE", nullptr, 0) > 0;
   if (test) {
     static double read = 0, work = 0;
     static int times = 0, all = 0;
     QueryPerformanceFrequency(&hz);
-    read += (t1.QuadPart - t0.QuadPart) * 1000.0 / hz.QuadPart; work += (t2.QuadPart - t1.QuadPart) * 1000.0 / hz.QuadPart; all += (int)g_corners.size() / 3;
+    read += (t1.QuadPart - t0.QuadPart) * 1000.0 / hz.QuadPart; work += (t2.QuadPart - t1.QuadPart) * 1000.0 / hz.QuadPart; all += (int)triangles_->size() / 3;
     if (++times == 400) { Log("ROUND: one mesh takes %.3f ms to read, %.3f ms to make, %d triangles", read / times, work / times, all / times); read = work = 0; times = all = 0; }
   }
   *points = g_from.data();
-  *corners = g_corners.data();
+  *corners = triangles_->data();
   *pointCount = (UINT)g_from.size();
-  *triangles = (UINT)g_corners.size() / 3;
+  *triangles = (UINT)triangles_->size() / 3;
   return true;
 }
 

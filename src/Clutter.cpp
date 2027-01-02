@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include "Scene.h"
 #include "Shadow.h"
+#include "Life.h"
 #include "Shapes.h"
 #include "Marks.h"
 #include "Impact.h"
@@ -440,7 +441,7 @@ static void Moving(const Place& place, float life) {
     }
   }
   Impact_Shapes(place, g_now, g_veil);
-  if (life <= 0) return;
+  if (life <= 0 || g_lifeRests) return;
   Life_Shapes(place, g_now, g_veil);
   // flies around the dead
   float dead[4][4];

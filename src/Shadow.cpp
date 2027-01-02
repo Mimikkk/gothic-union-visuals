@@ -154,7 +154,12 @@ bool Shadow_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3D
   static std::vector<ScenePoint> points;
   int made = 0;
   const int cx = (int)floorf(eye[0] / kCell), cz = (int)floorf(eye[2] / kCell);
-  for (int ring = 0; ring <= 6 && made < 4; ring++) for (int x = cx - ring; x <= cx + ring; x++) for (int z = cz - ring; z <= cz + ring; z++) {
+  // and away with what is far behind: otherwise the ground of every place where the player has been stays in the memory
+  for (auto it = g_ground.begin(); it != g_ground.end();) {
+    const int x = (int)(it->first >> 16) - 32768, z = (int)(it->first & 0xFFFF) - 32768;
+    if (std::max(abs(x - cx), abs(z - cz)) > 7) { Drop(it->second.buffer); it = g_ground.erase(it); } else ++it;
+  }
+  for (int ring = 0; ring <= 6 && made < 4 && !Memory_Tight(); ring++) for (int x = cx - ring; x <= cx + ring; x++) for (int z = cz - ring; z <= cz + ring; z++) {
     if (std::max(abs(x - cx), abs(z - cz)) != ring || made >= 4) continue;
     Model& m = g_ground[(unsigned)(x + 32768) << 16 | (unsigned)(z + 32768) & 0xFFFF];
     if (m.ready) continue;
@@ -179,7 +184,7 @@ bool Shadow_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3D
     int fresh = 0;
     g_round++;
     // models that nobody has asked for in a long time
-    if (g_round % 64 == 0) for (auto it = g_models.begin(); it != g_models.end();) if (g_round - it->second.seen > 200) { Drop(it->second.buffer); it = g_models.erase(it); } else ++it;
+    if (g_round % 64 == 0) for (auto it = g_models.begin(); it != g_models.end();) if (g_round - it->second.seen > 100) { Drop(it->second.buffer); it = g_models.erase(it); } else ++it;
     for (const SceneThing& t : things) {
       Model& m = g_models[t.mesh];
       m.seen = g_round;

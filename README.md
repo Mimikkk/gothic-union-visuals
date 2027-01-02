@@ -17,6 +17,10 @@ Light, weather, water and plants for *Gothic I*, *Gothic II: Night of the Raven*
 
 **F7** opens the settings, with a slider for each effect and one for the hour of the day, and buttons for the weather. **F8** switches everything off and on.
 
+Next to the settings stands what a picture costs: the time of the graphics card and of the processor for each part, now and on average, and the share of it. *By setting* switches each setting off for a moment and shows how much less work that is. It measures only while the panel is open.
+
+The panel is Polish in a Polish game, otherwise English. The button at its top changes that.
+
 At the top of the panel you choose a preset: *Everything*, *Only grass* or *Default*. *Write into a file* makes one of your own settings, in `System\zVisuals-presets`. Give that file to somebody else, or put one that you got into this folder, and it is in the list.
 
 ![A bridge, without and with the plugin](docs/bridge.jpg)
@@ -46,8 +50,8 @@ Tested with the GD3D11 of the Steam Workshop on an AMD card (RX 7900 XTX) and, b
 
 ## Good to know
 
-- It costs 3 to 4 ms per picture in Archolos (RTX 3060 Laptop, 1920 x 1080, MSAA x2, measured with 0.10). Gothic I and II were not measured.
-- When the game runs low on memory the effects switch themselves off for a while, which makes crashes less likely.
+- In Archolos it costs the graphics card 3.1 to 3.8 ms per picture and the processor 0.9 to 1.8 ms (3440 x 1440, MSAA x4, DXVK, AMD card, three places, measured with 0.15 while a second copy of the game was running). The panel shows what it is for you.
+- When the game runs low on memory the effects switch themselves off for a while, which makes crashes less likely. What lies far behind the player is given back while walking.
 - Tested on one PC. Nobody has played through a whole game with it yet.
 - Something looks wrong? Open an issue with `System\zVisuals.log`.
 - "Device Removed" with GD3D11? `System\zVisuals-hang.txt` says what the graphics card was doing. Do the same once more: the second start is slower and finds the exact place. Then open an issue with that file.

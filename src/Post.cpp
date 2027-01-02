@@ -37,7 +37,7 @@ bool Post_Is11() { return g_is11; }
 static bool Ready();
 
 static IDirect3DTexture9* g_wet = nullptr, * g_marksMap = nullptr;
-static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {}, * g_ground = nullptr, * g_bottom = nullptr, * g_clouds = nullptr, * g_half = nullptr, * g_noise = nullptr, * g_air = nullptr, * g_fire[2] = {}, * g_meter[2] = {};
+static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {}, * g_ground = nullptr, * g_bottom = nullptr, * g_dist = nullptr, * g_clouds = nullptr, * g_half = nullptr, * g_noise = nullptr, * g_air = nullptr, * g_fire[2] = {}, * g_meter[2] = {};
 // which of the two was written last, and when
 static int g_meterNow = 0;
 // the pictures so far, one after the other
@@ -60,8 +60,8 @@ static IDirect3DVertexShader9* g_vs = nullptr;
 static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock", "VS_Plant", "VS_WorldLeaf", "VS_Wall", "VS_Fall", "VS_Mist", "VS_Clutter", "VS_Ground", "VS_Piece", "VS_Mark", "VS_Glow", "VS_Dent" };
 enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, VS_ROCK, VS_PLANT, VS_WORLDLEAF, VS_WALL, VS_FALL, VS_MIST, VS_CLUTTER, VS_GROUND, VS_PIECE, VS_MARK, VS_GLOW, VS_DENT, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Fall", "PS_Wall", "PS_Around", "PS_Mist", "PS_Body", "PS_Clutter", "PS_Fog", "PS_Larger", "PS_Crisp", "PS_Piece", "PS_Crystal", "PS_Skin", "PS_Mark", "PS_Glow", "PS_Dent", "PS_Soil" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, FALL, WALL, AROUND, MIST, BODY, CLUTTER, FOG, LARGER, CRISP, PIECE, CRYSTAL, SKIN, MARK, GLOW, DENT, SOIL, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Fall", "PS_Wall", "PS_Around", "PS_Mist", "PS_Body", "PS_Clutter", "PS_Fog", "PS_Larger", "PS_Crisp", "PS_Piece", "PS_Crystal", "PS_Skin", "PS_Mark", "PS_Glow", "PS_Dent", "PS_Soil", "PS_Dist" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, FALL, WALL, AROUND, MIST, BODY, CLUTTER, FOG, LARGER, CRISP, PIECE, CRYSTAL, SKIN, MARK, GLOW, DENT, SOIL, DIST, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -70,12 +70,22 @@ static D3DSURFACE_DESC g_size{};
 // just taken. Then everything seemed to be endlessly far away, and lay behind haze until the message was gone. So the depth of the world is
 // kept before that. watch: from our first look at it to the last one. elsewhere: what is drawn now has the depth buffer of the game itself
 static bool g_depthFresh = false, g_lateNow = false;
+// nothing has been drawn into the depth since it was last copied. All drawing comes past Touched
+static bool g_sameDepth = false;
+static void Touched(IDirect3DDevice9* device) {
+  if (!g_sameDepth || device != g_device) return;
+  DWORD tests = FALSE, writes = FALSE;
+  device->GetRenderState(D3DRS_ZENABLE, &tests);
+  device->GetRenderState(D3DRS_ZWRITEENABLE, &writes);
+  if (tests && writes) g_sameDepth = false;
+}
 static bool g_watchDepth = false, g_depthKept = false, g_elsewhere = false;
 typedef HRESULT(WINAPI* ClearFn)(IDirect3DDevice9*, DWORD, const D3DRECT*, DWORD, D3DCOLOR, float, DWORD);
 static ClearFn Hook_Clear = nullptr;
 static void KeepDepth();
 static HRESULT WINAPI Clear_h(IDirect3DDevice9* device, DWORD count, const D3DRECT* rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil) {
   if (g_watchDepth && device == g_device && (flags & D3DCLEAR_ZBUFFER)) KeepDepth();
+  if (device == g_device && (flags & D3DCLEAR_ZBUFFER)) g_sameDepth = false;
   return Hook_Clear(device, count, rects, flags, color, z, stencil);
 }
 typedef HRESULT(WINAPI* SetDepthFn)(IDirect3DDevice9*, IDirect3DSurface9*);
@@ -257,6 +267,7 @@ static const void* Less(const void* from, UINT count, UINT stride) {
 }
 static UINT CornersOf(D3DPRIMITIVETYPE type, UINT count) { return type == D3DPT_TRIANGLELIST ? count * 3 : type == D3DPT_LINELIST ? count * 2 : type == D3DPT_POINTLIST ? count : type == D3DPT_LINESTRIP ? count + 1 : count + 2; }
 static HRESULT WINAPI DrawUp_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, UINT count, const void* points, UINT stride) {
+  Touched(device);
   if (OnScreenNow(device)) points = Less(points, CornersOf(type, count), stride);
   // Numbers over the heads (other plugins draw them) are see-through and still write how far away they are: the mist would leave out a box around them
   if (device == g_device && count <= 2) {
@@ -274,6 +285,7 @@ static HRESULT WINAPI DrawUp_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, 
   return Hook_DrawUp(device, type, count, points, stride);
 }
 static HRESULT WINAPI DrawIndexedUp_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, UINT lowest, UINT vertices, UINT count, const void* corners, D3DFORMAT format, const void* points, UINT stride) {
+  Touched(device);
   if (OnScreenNow(device)) points = Less(points, lowest + vertices, stride);
   return Hook_DrawIndexedUp(device, type, lowest, vertices, count, corners, format, points, stride);
 }
@@ -724,6 +736,7 @@ static void ReliefOff() {
 // the same with finer triangles
 static bool Rounded(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, bool indexed, INT base, UINT start, UINT count) {
   if (Round_Level() <= 0 || g_leafNow) return false;
+  Cost work(COST_ROUND);
   const void* points = nullptr, * corners = nullptr;
   UINT many = 0, triangles = 0;
   if (!Round_Make(device, type, indexed, base, start, count, &points, &corners, &many, &triangles)) return false;
@@ -758,19 +771,25 @@ static const Place* g_person = nullptr;
 
 void Post_Person(bool on, const Place* place) { g_person = on && !g_is11 && !g_broken && g_device && g_vs ? place : nullptr; }
 static HRESULT WINAPI Draw_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, UINT start, UINT count) {
+  Touched(device);
+  const bool world = device == g_device && (g_reliefDepth > 0 || g_person);
+  Cost work(world ? COST_SURFACES : -1);
   const bool on = g_reliefDepth > 0 && device == g_device && ReliefOn();
   HRESULT hr = S_OK;
-  if ((!on || !Rounded(device, type, false, 0, start, count)) && !DrawLess(device, type, false, 0, 0, 0, start, count)) hr = Hook_Draw(device, type, start, count);
+  if ((!on || !Rounded(device, type, false, 0, start, count)) && !DrawLess(device, type, false, 0, 0, 0, start, count)) { Cost game(-1); hr = Hook_Draw(device, type, start, count); }
   if (on) ReliefOff();
-  if (g_person && device == g_device && Shadow_PersonBegin(device, *g_person)) { Hook_Draw(device, type, start, count); Shadow_PersonEnd(device); }
+  if (g_person && device == g_device) { Cost sun(COST_SUN); if (Shadow_PersonBegin(device, *g_person)) { Hook_Draw(device, type, start, count); Shadow_PersonEnd(device); } }
   return hr;
 }
 static HRESULT WINAPI DrawIndexed_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, INT base, UINT lowest, UINT vertices, UINT start, UINT count) {
+  Touched(device);
+  const bool world = device == g_device && (g_reliefDepth > 0 || g_person);
+  Cost work(world ? COST_SURFACES : -1);
   const bool on = g_reliefDepth > 0 && device == g_device && ReliefOn();
   HRESULT hr = S_OK;
-  if ((!on || !Rounded(device, type, true, base, start, count)) && !DrawLess(device, type, true, base, lowest, vertices, start, count)) hr = Hook_DrawIndexed(device, type, base, lowest, vertices, start, count);
+  if ((!on || !Rounded(device, type, true, base, start, count)) && !DrawLess(device, type, true, base, lowest, vertices, start, count)) { Cost game(-1); hr = Hook_DrawIndexed(device, type, base, lowest, vertices, start, count); }
   if (on) ReliefOff();
-  if (g_person && device == g_device && Shadow_PersonBegin(device, *g_person)) { Hook_DrawIndexed(device, type, base, lowest, vertices, start, count); Shadow_PersonEnd(device); }
+  if (g_person && device == g_device) { Cost sun(COST_SUN); if (Shadow_PersonBegin(device, *g_person)) { Hook_DrawIndexed(device, type, base, lowest, vertices, start, count); Shadow_PersonEnd(device); } }
   return hr;
 }
 void Post_ReliefLight(const float sun[4], const float lamp[4], const float up[4]) {
@@ -897,7 +916,26 @@ static void ScaleOff() {
   Drop(g_fullTarget);
   Drop(g_fullDepth);
 }
+// Everything that the device is set to, kept aside. Making such a block anew several times in each picture takes the processor longer than filling one that is there
+static IDirect3DStateBlock9* g_kept = nullptr;
+static bool g_keptBusy = false;
+static bool Keep(IDirect3DStateBlock9** out) {
+  if (g_is11 || g_keptBusy) return SUCCEEDED(g_device->CreateStateBlock(D3DSBT_ALL, out));
+  if (!g_kept ? FAILED(g_device->CreateStateBlock(D3DSBT_ALL, &g_kept)) : FAILED(g_kept->Capture())) { Drop(g_kept); return SUCCEEDED(g_device->CreateStateBlock(D3DSBT_ALL, out)); }
+  g_keptBusy = true;
+  *out = g_kept;
+  return true;
+}
+static void Back(IDirect3DStateBlock9*& block) {
+  if (!block) return;
+  block->Apply();
+  if (block == g_kept) { g_keptBusy = false; block = nullptr; } else Drop(block);
+}
+static void DropAsks();
 static void DropTextures() {
+  if (!g_keptBusy) Drop(g_kept);
+  DropAsks();
+  g_sameDepth = false;
   if (g_depthSurface && g_device) {
     IDirect3DSurface9* now = nullptr;
     g_device->GetDepthStencilSurface(&now);
@@ -910,7 +948,7 @@ static void DropTextures() {
   Drop(g_depth);
   Drop(g_gameDepth);
   Drop(g_manySamples);
-  for (auto t : { &g_wet, &g_marksMap, &g_around[0], &g_around[1], &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_iceMap, &g_stainMap, &g_furMap, &g_featherMap, &g_noise, &g_air, &g_fire[0], &g_fire[1], &g_meter[0], &g_meter[1], &g_steady[0], &g_steady[1], &g_detail[0], &g_detail[1], &g_detail[2], &g_detail[3] }) Drop(*t);
+  for (auto t : { &g_wet, &g_marksMap, &g_around[0], &g_around[1], &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_dist, &g_clouds, &g_half, &g_iceMap, &g_stainMap, &g_furMap, &g_featherMap, &g_noise, &g_air, &g_fire[0], &g_fire[1], &g_meter[0], &g_meter[1], &g_steady[0], &g_steady[1], &g_detail[0], &g_detail[1], &g_detail[2], &g_detail[3] }) Drop(*t);
   g_gameMapsTried = false;
   g_size = {};
   DropHeights();
@@ -947,6 +985,19 @@ static HRESULT WINAPI BeginScene_h(IDirect3DDevice9* device) {
 // textures in video memory have to be gone before the device can change its size
 static HRESULT WINAPI Reset_h(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* p) { if (device == g_device) { ScaleOff(); DropTextures(); DropLow(); } return Hook_Reset(device, p); }
 static HRESULT WINAPI ResetEx_h(IDirect3DDevice9Ex* device, D3DPRESENT_PARAMETERS* p, D3DDISPLAYMODEEX* m) { if (device == g_device) { ScaleOff(); DropTextures(); DropLow(); } return Hook_ResetEx(device, p, m); }
+
+// the picture is finished: what comes until the next one begins is waiting, and then the game thinks. One way of showing it may call another
+typedef HRESULT(WINAPI* PresentFn)(IDirect3DDevice9*, const RECT*, const RECT*, HWND, const RGNDATA*);
+typedef HRESULT(WINAPI* PresentExFn)(IDirect3DDevice9Ex*, const RECT*, const RECT*, HWND, const RGNDATA*, DWORD);
+typedef HRESULT(WINAPI* PresentChainFn)(IDirect3DSwapChain9*, const RECT*, const RECT*, HWND, const RGNDATA*, DWORD);
+static PresentFn Hook_Present = nullptr;
+static PresentExFn Hook_PresentEx = nullptr;
+static PresentChainFn Hook_PresentChain = nullptr;
+static int g_presenting = 0;
+struct Presenting { Presenting() { if (!g_presenting++ && g_costing) Profile_Mark("interface"); } ~Presenting() { if (!--g_presenting && g_costing) Profile_Mark("wait"); } };
+static HRESULT WINAPI Present_h(IDirect3DDevice9* d, const RECT* a, const RECT* b, HWND w, const RGNDATA* r) { Presenting p; return Hook_Present(d, a, b, w, r); }
+static HRESULT WINAPI PresentEx_h(IDirect3DDevice9Ex* d, const RECT* a, const RECT* b, HWND w, const RGNDATA* r, DWORD f) { Presenting p; return Hook_PresentEx(d, a, b, w, r, f); }
+static HRESULT WINAPI PresentChain_h(IDirect3DSwapChain9* d, const RECT* a, const RECT* b, HWND w, const RGNDATA* r, DWORD f) { Presenting p; return Hook_PresentChain(d, a, b, w, r, f); }
 
 static void FindDevice() {
   g_searched = true;
@@ -997,8 +1048,11 @@ static void FindDevice() {
     Hook_SetStage = hook(f[67], &SetStage_h);
     Hook_SetSampler = hook(f[69], &SetSampler_h);
     Hook_DrawIndexed = hook(f[82], &DrawIndexed_h);
+    Hook_Present = hook(f[17], &Present_h);
+    IDirect3DSwapChain9* chain = nullptr;
+    if (SUCCEEDED(device->GetSwapChain(0, &chain)) && chain) { Hook_PresentChain = hook((*(void***)chain)[3], &PresentChain_h); chain->Release(); }
     IDirect3DDevice9Ex* ex = nullptr;
-    if (SUCCEEDED(device->QueryInterface(__uuidof(IDirect3DDevice9Ex), (void**)&ex))) { Hook_ResetEx = hook((*(void***)ex)[132], &ResetEx_h); ex->Release(); }
+    if (SUCCEEDED(device->QueryInterface(__uuidof(IDirect3DDevice9Ex), (void**)&ex))) { Hook_ResetEx = hook((*(void***)ex)[132], &ResetEx_h); Hook_PresentEx = hook((*(void***)ex)[121], &PresentEx_h); ex->Release(); }
   }
   Log("Direct3D 9 is in %s, second device: %08lX", name.c_str(), hr);
   g_fastRelief = _strnicmp(name.c_str(), "dxvk", 4) == 0 && GetEnvironmentVariableA("ZVISUALS_SLOW", nullptr, 0) == 0;
@@ -1252,6 +1306,7 @@ static bool MakeTextures(const D3DSURFACE_DESC& d) {
   if (FAILED(hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_R32F, D3DPOOL_DEFAULT, &g_ground, nullptr))) return Fail("distances", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_air, nullptr))) return Fail("air", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_half, nullptr))) return Fail("half size", hr);
+  if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_R16F, D3DPOOL_DEFAULT, &g_dist, nullptr))) return Fail("small distances", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_clouds, nullptr))) return Fail("clouds", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_fogMap, nullptr))) return Fail("fog", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &g_marksMap, nullptr))) return Fail("traces of fights", hr);
@@ -1333,6 +1388,7 @@ static void Pass(IDirect3DPixelShader9* shader, IDirect3DTexture9* from, IDirect
 static int LateTest() { static const int k = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_LATE", v, sizeof(v)) > 0 ? atoi(v) : 0; }(); return k; }
 static void ResolveDepth() {
   g_depthFresh = true;
+  g_sameDepth = !g_is11;
   g_device->SetTexture(0, g_depth);
   Hook_SetState(g_device, D3DRS_POINTSIZE, 0x7FA05000);
   g_device->SetTexture(0, nullptr);
@@ -1390,7 +1446,7 @@ static bool HaveDepth(IDirect3DSurface9* depth, const D3DSURFACE_DESC& picture) 
     // GD3D11 clears its depth right after the end of our work. A copy just before that left 8 x 8 blocks behind (Radeon) that the next picture took for
     // empty: it painted the sky there. The copy from the start of this picture, or from the water, is as good
     if (g_is11 && g_lateNow && g_depthFresh && !(LateTest() & 32)) return true;
-    if (g_manySamples || g_is11) ResolveDepth();
+    if ((g_manySamples && !g_sameDepth) || g_is11) ResolveDepth();
     return true;
   }
   D3DSURFACE_DESC d{};
@@ -1422,7 +1478,7 @@ struct Session {
     if (FAILED(g_device->GetRenderTarget(0, &target)) || !target) return;
     D3DSURFACE_DESC d{};
     target->GetDesc(&d);
-    if (d.Width < 320 || !MakeTextures(d) || FAILED(g_device->CreateStateBlock(D3DSBT_ALL, &before))) return;
+    if (d.Width < 320 || !MakeTextures(d) || !Keep(&before)) return;
     g_device->GetDepthStencilSurface(&depth);
     g_device->GetViewport(&view);
     g_copy->GetSurfaceLevel(0, &copy);
@@ -1462,8 +1518,7 @@ struct Session {
       for (int i = 0; i < 6; i++) g_device->SetTexture(i, i ? Post_Blank() : nullptr);
       g_device->SetRenderTarget(0, target);
     }
-    if (before) { g_device->SetDepthStencilSurface(depth); before->Apply(); g_device->SetViewport(&view); }
-    Drop(before);
+    if (before) { g_device->SetDepthStencilSurface(depth); Back(before); g_device->SetViewport(&view); }
     Drop(copy);
     Drop(depth);
     Drop(target);
@@ -1480,17 +1535,27 @@ static void PassTo(int shader, IDirect3DTexture9* from, IDirect3DTexture9* to, f
   Pass(g_ps[shader], from, s, stepX, stepY);
   s->Release();
 }
+// across and down, but not over edges. from ends up smooth, through is only used on the way
+static void Smooth(IDirect3DTexture9* from, IDirect3DTexture9* through, float step) {
+  g_device->SetTexture(2, g_dist);
+  PassTo(CORNERBLUR, from, through, step, 0);
+  PassTo(CORNERBLUR, through, from, 0, step);
+  g_device->SetTexture(2, g_depth);
+}
 // inside of a session: heights for new textures, a few in each picture
 static void MakeHeights() {
   Watch watch("heights");
   g_picture++;
   static size_t turn = 0;
+  // Away with what has not been seen for long. All of them at once: each one holds a texture of the game, and who walks through the world sees over a thousand
+  if (const unsigned patience = Memory_Scarce() ? 400 : 1500; g_picture % 200 == 0) for (auto it = g_heights.begin(); it != g_heights.end();) {
+    if (g_picture - it->second.seen > patience) { Drop(it->second.texture); Drop(it->second.source); it = g_heights.erase(it); } else ++it;
+  }
   if (g_picture % 12 == 0 && g_asked.empty() && !g_heights.empty()) {
-    // once more for one of them, and away with what has not been seen for long
+    // once more for one of them
     auto it = g_heights.begin();
     std::advance(it, turn++ % g_heights.size());
-    if (g_picture - it->second.seen > 1800) { Drop(it->second.texture); Drop(it->second.source); g_heights.erase(it); }
-    else if (it->second.texture && it->second.seen + 1 >= g_picture) { it->first->AddRef(); g_asked.push_back(it->first); }
+    if (it->second.texture && it->second.seen + 1 >= g_picture) { it->first->AddRef(); g_asked.push_back(it->first); }
   }
   // The game loads its textures while it runs, and a new one may still show what was in its memory before: the ground had the relief of a wall for a minute.
   // So each of them is made again soon, three times
@@ -1536,7 +1601,7 @@ static float g_shore[4] = { -1e6f, -1e6f, 0, 0 };
 // where there is water around the camera: s13, and its place in c88
 static void BindWet(const Place& place) {
   static float where_[4] = {};
-  static std::vector<unsigned char> map(kWetSize * kWetSize * 2);
+  static std::vector<unsigned char> map(kWetSize * kWetSize * 4);
   static bool fresh = false;
   const float at[3] = { place.world[0][3], place.world[1][3], place.world[2][3] };
   if (Scene_WetMap(at, g_shore[0], g_shore[1], map.data(), where_)) fresh = true;
@@ -1546,7 +1611,7 @@ static void BindWet(const Place& place) {
     if (SUCCEEDED(g_device->CreateTexture(kWetSize, kWetSize, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &memory, nullptr))) {
       D3DLOCKED_RECT r{};
       if (SUCCEEDED(memory->LockRect(0, &r, nullptr, 0))) {
-        for (int z = 0; z < kWetSize; z++) for (int x = 0; x < kWetSize; x++) ((DWORD*)((BYTE*)r.pBits + z * r.Pitch))[x] = D3DCOLOR_ARGB(255, map[(z * kWetSize + x) * 2], map[(z * kWetSize + x) * 2 + 1], 0);
+        for (int z = 0; z < kWetSize; z++) for (int x = 0; x < kWetSize; x++) ((DWORD*)((BYTE*)r.pBits + z * r.Pitch))[x] = [&] { const unsigned char* m = &map[(z * kWetSize + x) * 4]; return D3DCOLOR_ARGB(m[3], m[0], m[1], m[2]); }();
         memory->UnlockRect(0);
         if (g_wet || SUCCEEDED(g_device->CreateTexture(kWetSize, kWetSize, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &g_wet, nullptr))) { if (FAILED(g_device->UpdateTexture(memory, g_wet))) Drop(g_wet); else fresh = false; }
       }
@@ -1577,11 +1642,12 @@ static void BindNoise() {
   g_device->SetSamplerState(9, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
 }
 // Before everything else: for the light of the shaders it is a part of the world
+static bool Grows() { return g_set.grass > 0 || g_set.litter > 0 || g_set.rocks > 0 || g_set.clutter > 0 || g_set.life > 0 || g_set.ground > 0 || g_set.impact > 0 || g_set.wounds > 0; }
 static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
   Watch watch("grass, litter, rock");
   // caves have clutter too, but nothing else of this
   const bool outdoors = place.rain[3] >= 0.02f;
-  if ((g_set.grass <= 0 && g_set.litter <= 0 && g_set.rocks <= 0 && g_set.clutter <= 0 && g_set.life <= 0 && g_set.ground <= 0 && g_set.impact <= 0 && g_set.wounds <= 0) || Post_ShowShade() || !g_depthSurface) return;
+  if (!Grows() || Post_ShowShade() || !g_depthSurface) return;
   IDirect3DSurface9* depth = nullptr;
   g_device->GetDepthStencilSurface(&depth);
   const bool ours = IsOurDepth(depth);
@@ -1598,7 +1664,7 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
   const std::vector<PieceNow>& pieces = ours && g_fastRelief && g_noise && g_set.wounds > 0 ? Wounds_Pieces() : kNoPieces;
   static const std::vector<PieceCorner> kNoIce;
   const std::vector<PieceCorner>& ice = ours && g_noise && g_set.wounds > 0 ? Wounds_Crystals() : kNoIce;
-  if ((!grass && !litter && !rock && !clutter && !ground && pieces.empty() && ice.empty()) || FAILED(g_device->CreateStateBlock(D3DSBT_ALL, &before))) return;
+  if ((!grass && !litter && !rock && !clutter && !ground && pieces.empty() && ice.empty()) || !Keep(&before)) return;
   const bool began = SUCCEEDED(Hook_BeginScene(g_device));
   SeeDepth();
   const DWORD states[][2] = { { D3DRS_ZENABLE, TRUE }, { D3DRS_ZWRITEENABLE, TRUE }, { D3DRS_ZFUNC, (DWORD)(g_reverse[0] > 0 ? D3DCMP_GREATEREQUAL : D3DCMP_LESSEQUAL) }, { D3DRS_ALPHABLENDENABLE, FALSE }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE },
@@ -1610,7 +1676,7 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
   g_device->SetPixelShaderConstantF(33, place.world[0], 8);
   SetFrame();
   if (g_detail[0]) { g_device->SetTexture(5, g_detail[0]); for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(5, a, D3DTADDRESS_WRAP); for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_MIPFILTER }) g_device->SetSamplerState(5, a, D3DTEXF_LINEAR); }
-  Profile_Mark("rock before");
+  Profile_Mark("before");
   if (rock) {
     D3DVIEWPORT9 view{};
     g_device->GetViewport(&view);
@@ -1649,43 +1715,49 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
     BindGameMaps();
     Crystals_Draw(g_device, g_moreVs[VS_PIECE], g_ps[CRYSTAL], eye, place, ice);
   }
+  if (!pieces.empty() || !ice.empty()) Profile_Mark("pieces");
   // how far the ground is lifted
   const float lifted[4] = { ground ? std::min(g_set.ground, 1.6f) : 0, 0, 0, 0 };
   g_device->SetVertexShaderConstantF(93, lifted, 1);
   if (litter) {
     Litter_Draw(g_device, g_moreVs[VS_LITTER], g_ps[LITTER], eye, place);
     Litter_Fall(g_device, g_moreVs[VS_FALLING]);
+    Profile_Mark("litter");
   }
   g_device->SetTexture(D3DVERTEXTEXTURESAMPLER0, g_noise);
   if (clutter) { BindNoise(); BindFur(); Clutter_Draw(g_device, g_moreVs[VS_CLUTTER], g_ps[CLUTTER], eye, place, g_set.clutter, g_set.life); Profile_Mark("clutter"); }
-  if (grass) Grass_Draw(g_device, g_moreVs[VS_GRASS], g_ps[GRASS], eye, place, std::min(g_set.grass, 1.6f) * place.rain[3]);
+  if (grass) { Grass_Draw(g_device, g_moreVs[VS_GRASS], g_ps[GRASS], eye, place, std::min(g_set.grass, 1.6f) * place.rain[3]); Profile_Mark("grass"); }
   if (clutter) {
     if (g_detail[0]) g_device->SetTexture(5, g_detail[0]);
     BindNoise();
     BindFur();
     Clutter_Veil(g_device, g_moreVs[VS_CLUTTER], g_ps[CLUTTER], eye, place, g_set.clutter, g_set.life);
+    Profile_Mark("clutter");
   }
-  if (rock && !g_is11 && Falls_Any()) { D3DVIEWPORT9 view{}; g_device->GetViewport(&view); Falls_Draw(g_device, g_moreVs[VS_FALL], g_ps[FALL], g_noise, eye, place, (int)view.Height, false); }
+  if (rock && !g_is11 && Falls_Any()) { D3DVIEWPORT9 view{}; g_device->GetViewport(&view); Falls_Draw(g_device, g_moreVs[VS_FALL], g_ps[FALL], g_noise, eye, place, (int)view.Height, false); Profile_Mark("rock"); }
   if (began) g_device->EndScene();
-  before->Apply();
-  Drop(before);
+  Back(before);
 }
 
 void Post_Ready() { if (!g_searched && Post11_Here()) Ready(); }
 void Post_Solid(const View& eye, const Sun& sun, const Place& place) { if (Ready() && g_noise) DrawGrass(eye, sun, place); }
 void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place& place) {
   Watch watch("early");
-  if (!Ready() || (g_set.corners <= 0 && g_set.sky <= 0 && sun.air <= 0 && g_set.lamps <= 0 && g_set.bounce <= 0 && place.weather[0] <= 0 && place.weather[1] <= 0 && place.clouds[0] <= 0 && g_set.sunShadows <= 0 && g_set.marks <= 0 && g_set.dents <= 0)) return;
+  // what grows is drawn from here as well, and needs nothing of the others: with grass alone there was none
+  const bool none = g_set.corners <= 0 && g_set.sky <= 0 && sun.air <= 0 && g_set.lamps <= 0 && g_set.bounce <= 0 && place.weather[0] <= 0 && place.weather[1] <= 0 && place.clouds[0] <= 0 && g_set.sunShadows <= 0 && g_set.marks <= 0 && g_set.dents <= 0;
+  if (!Ready() || (none && !Grows())) return;
   Profile_Mark("world");
   if (!g_is11) DrawGrass(eye, sun, place);
-  Profile_Mark("grass");
+  Profile_Mark("copy");
   Session s(eye, sun, place);
   if (!s.ready || !s.deep) return;
   g_watchDepth = true;
-  Profile_Mark("session");
+  Profile_Mark("copy");
   MakeHeights();
   Profile_Mark("heights");
-  if (!g_noise && SUCCEEDED(g_device->CreateTexture(256, 256, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_noise, nullptr))) PassTo(NOISEMAP, g_copy, g_noise);
+  if (!g_noise && SUCCEEDED(g_device->CreateTexture(256, 256, 1, D3DUSAGE_RENDERTARGET, D3DFMT_G16R16F, D3DPOOL_DEFAULT, &g_noise, nullptr))) PassTo(NOISEMAP, g_copy, g_noise);
+  // the pass below changes the colors a little even when all its effects are off
+  if (none) return;
   BindNoise();
   // the shape of the ground, for the next picture, and its light in this one
   // and a few times without any, so that the first blow does not have to wait for the shader. It leaves everything as it is then
@@ -1706,7 +1778,7 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
     g_device->StretchRect(s.target, nullptr, s.copy, nullptr, D3DTEXF_NONE);
     for (DWORD slot : { 6, 7, 8 }) g_device->SetTexture(slot, Post_Blank());
   }
-  Profile_Mark("ground shape");
+  Profile_Mark("dents");
   // what fights have left behind, as a picture of its own
   {
     bool any = false;
@@ -1760,7 +1832,7 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   g_inside[0] = g_set.inside * (1 - place.rain[3]);
   g_inside[1] = g_set.glowAir;
   g_device->SetPixelShaderConstantF(64, g_inside, 1);
-  Profile_Mark("shadow maps");
+  Profile_Mark("sun");
   // the nearest three fires throw shadows
   const int fireCount = g_set.fireShadows > 0 && !g_is11 ? (int)lamps.light[3] : 0;
   const float fires[4] = { (float)fireCount, 0, 0, fireCount ? g_set.fireShadows : 0 };
@@ -1777,41 +1849,42 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
     g_device->SetPixelShaderConstantF(67, numbers2[0], 4);
     g_device->SetTexture(1, g_steady[g_steadyNow]);
     PassTo(HALF, g_copy, g_half);
+    PassTo(DIST, g_copy, g_dist);
+    g_device->SetTexture(4, g_dist);
+    Profile_Mark("half");
     g_device->SetTexture(1, Post_Blank());
   }
   if (fireCount) {
     PassTo(FIRE, g_half, g_fire[0]);
-    PassTo(CORNERBLUR, g_fire[0], g_fire[1], 1, 0);
-    PassTo(CORNERBLUR, g_fire[1], g_fire[0], 0, 1);
+    Smooth(g_fire[0], g_fire[1], 1);
   }
   {
     g_device->SetTexture(11, g_fire[0]);
     for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(11, a, D3DTADDRESS_CLAMP);
     for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(11, a, D3DTEXF_LINEAR);
   }
-  Profile_Mark("fire shadows");
+  Profile_Mark("fire");
   if (g_set.corners > 0 || g_set.bounce > 0) {
   PassTo(CORNER, g_half, g_corner[0]);
   Profile_Mark("corner");
-  PassTo(CORNERBLUR, g_corner[0], g_corner[1], 1, 0);
-  PassTo(CORNERBLUR, g_corner[1], g_corner[0], 0, 1);
+  Smooth(g_corner[0], g_corner[1], 1);
   // once more with wider steps, for the noise in the reflected light
-  PassTo(CORNERBLUR, g_corner[0], g_corner[1], 2, 0);
-  PassTo(CORNERBLUR, g_corner[1], g_corner[0], 0, 2);
+  Smooth(g_corner[0], g_corner[1], 2);
   }
   // no shade: white
   else g_device->ColorFill(Top(g_corner[0]), nullptr, D3DCOLOR_ARGB(255, 0, 0, 0));
   Profile_Mark("corner blur");
   g_device->SetTexture(3, g_corner[0]);
   // wet ground mirrors what is around it
-  if (place.weather[1] > 0) { PassTo(GROUND, g_copy, g_ground); g_device->SetTexture(4, g_ground); }
+  if (place.weather[1] > 0) { PassTo(GROUND, g_copy, g_ground); g_device->SetTexture(4, g_ground); Profile_Mark("wet"); }
   if (place.clouds[0] > 0) { PassTo(CLOUD, g_copy, g_clouds); g_device->SetTexture(1, g_clouds); }
   Profile_Mark("clouds");
   // GD3D11 has put the light of the sun and of lamps on everything already, with shadows
   if (g_is11) { const float no[4] = {}, own[4] = { 0, lamps.light[1], lamps.light[2], 0 }; g_device->SetPixelShaderConstantF(47, no, 1); g_device->SetPixelShaderConstantF(8, own, 1); }
   // only the shade, for tests
   if (Post_ShowShade()) s.Finish(SHADE, g_corner[0]); else s.Finish(EARLY, g_copy);
-  Profile_Mark("early");
+  Profile_Mark("light");
+  Profile_Send();
   for (int i : { 6, 7, 8, 11 }) g_device->SetTexture(i, Post_Blank());
   // for the dust in the sun
   memcpy(g_sunNumbers, numbers, sizeof(numbers));
@@ -1879,7 +1952,7 @@ static void ScaleBack() {
   IDirect3DSurface9* large = nullptr, * full = g_fullTarget, * depth = g_fullDepth;
   g_fullTarget = g_fullDepth = nullptr;
   g_scaled = false;
-  if (SUCCEEDED(g_device->CreateStateBlock(D3DSBT_ALL, &before)) && SUCCEEDED(g_large->GetSurfaceLevel(0, &large))) {
+  if (Keep(&before) && SUCCEEDED(g_large->GetSurfaceLevel(0, &large))) {
     const bool began = SUCCEEDED(Hook_BeginScene(g_device));
     g_device->SetDepthStencilSurface(nullptr);
     const DWORD states[][2] = { { D3DRS_ZENABLE, FALSE }, { D3DRS_ZWRITEENABLE, FALSE }, { D3DRS_ALPHABLENDENABLE, FALSE }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE }, { D3DRS_CULLMODE, D3DCULL_NONE }, { D3DRS_FOGENABLE, FALSE },
@@ -1898,14 +1971,14 @@ static void ScaleBack() {
     Pass(g_ps[LARGER], g_low, large, 0, 0);
     Pass(g_ps[CRISP], g_large, full, 0.85f, 0);
     if (began) g_device->EndScene();
-    before->Apply();
+    Back(before);
   }
   g_device->SetRenderTarget(0, full);
   g_device->SetDepthStencilSurface(depth);
   const D3DVIEWPORT9 all = { 0, 0, g_fullSize[0], g_fullSize[1], 0, 1 };
   g_device->SetViewport(&all);
   Drop(large);
-  Drop(before);
+  if (before) Back(before);
   Drop(full);
   Drop(depth);
   Profile_Mark("larger");
@@ -1926,6 +1999,7 @@ void Post_Begin() {
   if (g_havePlain) { const D3DMATRIX m = g_plain; g_device->SetTransform(D3DTS_PROJECTION, &m); }
 }
 // Something else is drawn in the middle of the picture, with a camera of its own. The smoothing over time waits, and goes on afterwards
+void Post_Measure(bool done) { if (!g_device) return; if (done) Profile_Mark("world"); else Profile_Start(g_device); }
 void Post_Aside(bool begin) {
   static bool moving = false, steady = false, havePlain = false, was = false;
   static D3DMATRIX plain{}, now{};
@@ -1955,7 +2029,8 @@ bool Post_HasStorm() { return g_set.valley && g_set.shader && g_set.clouds > 0 &
 
 // ================================================================ water
 // inside of a session, before water is drawn
-static void LookAround(const Place& place) {
+static bool g_aroundLater = false;
+static void LookAround(const Place& place, IDirect3DTexture9* picture) {
   if (g_aroundAt == g_picture && g_around[0]) return;
   const float at[3] = { place.world[0][3], place.world[1][3], place.world[2][3] }, light = place.above[0] + place.above[1] + place.above[2] + 0.05f;
   if (!g_around[0]) {
@@ -1978,7 +2053,7 @@ static void LookAround(const Place& place) {
   g_device->SetTexture(3, g_around[g_aroundNow]);
   g_device->SetSamplerState(3, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
   for (auto f : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(3, f, D3DTEXF_POINT);
-  PassTo(AROUND, g_copy, g_around[1 - g_aroundNow]);
+  PassTo(AROUND, picture, g_around[1 - g_aroundNow]);
   g_aroundNow = 1 - g_aroundNow;
   g_aroundCenter[3] = 1;
 }
@@ -1990,9 +2065,12 @@ void Post_LookAround(const View& eye, const Place& place) {
   const bool ours = IsOurDepth(depth);
   Drop(depth);
   if (!ours) return;
+  // the last look at the picture has it as well, and needs no copy of its own
+  // and now and then is enough
+  if (!g_is11) { static unsigned turn = 0; g_aroundLater = turn++ % 4 == 0; return; }
   Session s(eye, Sun{}, place);
-  if (s.ready && s.deep) LookAround(place);
-  Profile_Mark("look around");
+  if (s.ready && s.deep) LookAround(place, g_copy);
+  Profile_Mark("around");
 }
 // foam and spray where water lands, over the water
 void Post_Mist(const View& eye, const Place& place) {
@@ -2002,7 +2080,7 @@ void Post_Mist(const View& eye, const Place& place) {
   const bool ours = IsOurDepth(depth);
   Drop(depth);
   IDirect3DStateBlock9* before = nullptr;
-  if (!ours || FAILED(g_device->CreateStateBlock(D3DSBT_ALL, &before))) return;
+  if (!ours || !Keep(&before)) return;
   const bool began = SUCCEEDED(Hook_BeginScene(g_device));
   SeeDepth();
   const DWORD states[][2] = { { D3DRS_ZENABLE, TRUE }, { D3DRS_ZWRITEENABLE, FALSE }, { D3DRS_ZFUNC, (DWORD)(g_reverse[0] > 0 ? D3DCMP_GREATEREQUAL : D3DCMP_LESSEQUAL) }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE },
@@ -2016,8 +2094,7 @@ void Post_Mist(const View& eye, const Place& place) {
   g_device->GetViewport(&view);
   Falls_Draw(g_device, g_moreVs[VS_MIST], g_ps[MIST], g_noise, eye, place, (int)view.Height, true);
   if (began) g_device->EndScene();
-  before->Apply();
-  Drop(before);
+  Back(before);
   Profile_Mark("mist");
 }
 
@@ -2032,13 +2109,13 @@ bool Post_WaterBegin(const View& eye, const Place& place) {
     // the picture and the distances without water
     Session s(eye, Sun{}, place);
     if (!s.ready || !s.deep) return false;
-    IDirect3DSurface9* to = nullptr;
-    g_bottom->GetSurfaceLevel(0, &to);
-    g_device->StretchRect(s.copy, nullptr, to, nullptr, D3DTEXF_NONE);
-    Drop(to);
+    // the copy stays as it is, the next one goes into the other texture
+    std::swap(g_copy, g_bottom);
     g_device->SetTexture(2, g_depth);
-    PassTo(GROUND, g_copy, g_ground);
-    LookAround(place);
+    PassTo(GROUND, g_bottom, g_ground);
+    Profile_Mark("water copy");
+    LookAround(place, g_bottom);
+    Profile_Mark("around");
   }
   Profile_Mark("water copy");
   if (g_is11) return true;
@@ -2075,7 +2152,55 @@ void Post_WaterEnd(const View& eye, const Sun& sun, const Place& place) {
   s.Finish(WATER, g_copy);
   for (int slot : { 8, 14, 15 }) g_device->SetTexture(slot, Post_Blank());
   Profile_Mark("water");
+  Profile_Send();
 }
+// The game gives its water to the card also where a wall is in front of all of it, in a closed house for example. The card says how much of it was to be seen, a few
+// pictures later. Where nothing was, the copies and the shader would be for nothing. What has just come into view, or after a jump of the camera, counts as seen
+namespace {
+struct Ask { IDirect3DQuery9* query = nullptr; bool open = false; unsigned at = 0; };
+Ask g_asks[2][5];
+bool g_hidden[2] = {};
+unsigned g_waterTurn = 100, g_answerAt[2] = {}, g_askedAt[2] = {}, g_surelyUntil = 0;
+float g_waterEye[3][4] = {};
+Ask* g_asking = nullptr;
+}
+static void DropAsks() { for (auto& k : g_asks) for (auto& a : k) { Drop(a.query); a = {}; } g_hidden[0] = g_hidden[1] = false; g_asking = nullptr; }
+void Post_WaterTurn(const Place& place) {
+  g_waterTurn++;
+  if (!g_device || g_is11) return;
+  float far_ = 0, turned = 0;
+  for (int i = 0; i < 3; i++) { const float d = place.world[i][3] - g_waterEye[i][3]; far_ += d * d; turned += place.world[i][2] * g_waterEye[i][2]; }
+  if (far_ > 100.0f * 100.0f || turned < 0.97f) g_surelyUntil = g_waterTurn + 5;
+  memcpy(g_waterEye, place.world, sizeof(g_waterEye));
+  for (int k = 0; k < 2; k++) for (auto& a : g_asks[k]) if (a.open) {
+    DWORD pixels = 0;
+    const HRESULT hr = a.query->GetData(&pixels, sizeof(pixels), 0);
+    if (hr == S_FALSE) continue;
+    a.open = false;
+    if (hr == S_OK && (int)(a.at - g_answerAt[k]) > 0) { g_answerAt[k] = a.at; g_hidden[k] = pixels == 0; }
+  }
+}
+bool Post_WaterHidden(int kind) {
+  static const bool never = GetEnvironmentVariableA("ZVISUALS_WATERALL", nullptr, 0) > 0;
+  const int k = kind - 1;
+  return !never && !g_is11 && g_hidden[k] && g_askedAt[k] == g_waterTurn - 1 && g_waterTurn - g_answerAt[k] <= 6 && g_waterTurn > g_surelyUntil;
+}
+void Post_WaterAsk(int kind, bool begin) {
+  if (!g_device || g_is11) return;
+  if (!begin) { if (g_asking) { g_asking->query->Issue(D3DISSUE_END); g_asking->open = true; g_asking = nullptr; } return; }
+  const int k = kind - 1;
+  for (auto& a : g_asks[k]) if (!a.open) {
+    if (!a.query && FAILED(g_device->CreateQuery(D3DQUERYTYPE_OCCLUSION, &a.query))) return;
+    if (FAILED(a.query->Issue(D3DISSUE_BEGIN))) return;
+    a.at = g_askedAt[k] = g_waterTurn;
+    g_asking = &a;
+    return;
+  }
+}
+// drawn without our shader: nothing to be seen of it
+void Post_WaterPlain() { Profile_Mark("water polygons"); Profile_Send(); }
+bool Post_WaterCan() { return g_set.water > 0 && !Post_ShowShade() && !g_broken && g_device && g_depthSurface && g_ground; }
+
 
 void Post_Late(const View& eye, const Sun& sun, const Place& place) {
   Watch watch("late");
@@ -2094,7 +2219,17 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
   if (!s.deep && (seen.rays > 0 || place.weather[2] > 0)) return;
   g_watchDepth = false;
   if (s.deep) g_device->SetTexture(2, g_depth);
-  Profile_Mark("late session");
+  Profile_Mark("late copy");
+  if (g_aroundLater) {
+    g_aroundLater = false;
+    if (s.deep && g_set.water + g_set.materials > 0) {
+      LookAround(place, g_copy);
+      g_device->SetTexture(3, Post_Blank());
+      g_device->SetSamplerState(3, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+      for (auto f : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(3, f, D3DTEXF_LINEAR);
+      Profile_Mark("around");
+    }
+  }
   if (g_is11) { const float moon[4] = { NightNow() }; g_device->SetPixelShaderConstantF(4, moon, 1); }
   IDirect3DTexture9* picture = g_copy;
   g_moving = false;
@@ -2131,13 +2266,14 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
     PassTo(BLUR, g_small[0], g_small[1], step, 0);
     PassTo(BLUR, g_small[1], g_small[0], 0, step);
   }
+  Profile_Mark("glow");
   if (seen.rays > 0) {
     PassTo(RAYSTART, picture, g_corner[0]);
     PassTo(RAY, g_corner[0], g_corner[1], 0.85f, 1);
     PassTo(RAY, g_corner[1], g_corner[0], 0.12f, 1);
     g_device->SetTexture(3, g_corner[0]);
   }
-  Profile_Mark("glow, rays");
+  Profile_Mark("rays");
   // how bright it is: a second until the eye has got used to it
   if (g_set.daylight > 0 && s.deep && !(LateTest() & 4)) {
     const ULONGLONG time = GetTickCount64();
@@ -2150,6 +2286,9 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
     g_device->SetTexture(12, g_meter[g_meterNow]);
   }
   g_inside[3] = s.deep ? g_set.daylight : 0;
+  // the small distances once more: now there is water in them
+  bool made = false;
+  auto dist = [&] { if (!made) PassTo(DIST, picture, g_dist); made = true; };
   // the air around lamps. Without a texture there it would be black, which means nothing
   g_inside[2] = 0;
   const bool beams = g_sunMap && g_sunMapFar && g_set.beams > 0;
@@ -2173,9 +2312,9 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
     }
     PassTo(AIR, picture, g_air);
     if (beams) {
+      dist();
       // the steps begin at another place in each pixel. Smoothed, but not across edges
-      PassTo(CORNERBLUR, g_air, g_half, 1, 0);
-      PassTo(CORNERBLUR, g_half, g_air, 0, 1);
+      Smooth(g_air, g_half, 1);
     }
     g_device->SetTexture(7, Post_Blank());
     g_device->SetTexture(10, g_air);
@@ -2209,8 +2348,8 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
       for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(slot, a, D3DTEXF_POINT);
     }
     PassTo(FOG, picture, g_half);
-    PassTo(CORNERBLUR, g_half, g_fogMap, 1, 0);
-    PassTo(CORNERBLUR, g_fogMap, g_half, 0, 1);
+    dist();
+    Smooth(g_half, g_fogMap, 1);
     g_device->SetTexture(6, Post_Blank());
     g_device->SetTexture(7, Post_Blank());
     g_device->SetTexture(8, g_half);
@@ -2236,12 +2375,32 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
     D3DSURFACE_DESC d{};
     s.target->GetDesc(&d);
     Sparks_Draw(g_device, g_moreVs[VS_SPARK], g_ps[SPARK], eye, place, g_waterLamps, strength, d.Height);
-    Profile_Mark("dust");
+    Profile_Mark("sparks");
     BindNoise();
     Glow_Draw(g_device, g_moreVs[VS_GLOW], g_ps[GLOW], eye, place, d.Width, d.Height);
     g_device->SetTexture(6, Post_Blank());
   }
   Profile_Mark("sparks");
+}
+
+// The things in the bags are drawn over the finished picture, and the game compares their depth with that of the world: leaves or a shoulder right
+// before the camera cut pieces out of them in a trade. Nothing needs the world any more by then
+void Post_Interface() {
+  if (!g_device || g_is11 || g_broken || !g_vs || !g_depthSurface || !Hook_Clear) return;
+  IDirect3DSurface9* depth = nullptr;
+  if (FAILED(g_device->GetDepthStencilSurface(&depth)) || !depth) return;
+  Drop(depth);
+  D3DVIEWPORT9 was{};
+  IDirect3DSurface9* target = nullptr;
+  D3DSURFACE_DESC d{};
+  g_device->GetViewport(&was);
+  if (SUCCEEDED(g_device->GetRenderTarget(0, &target)) && target) target->GetDesc(&d);
+  Drop(target);
+  if (!d.Width) return;
+  const D3DVIEWPORT9 all = { 0, 0, d.Width, d.Height, 0, 1 };
+  g_device->SetViewport(&all);
+  Hook_Clear(g_device, 0, nullptr, D3DCLEAR_ZBUFFER, 0, g_reverse[0] > 0 ? 0.0f : 1.0f, 0);
+  g_device->SetViewport(&was);
 }
 
 void Post_Rain(bool on) {

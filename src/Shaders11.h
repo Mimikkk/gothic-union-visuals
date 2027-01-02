@@ -7,7 +7,7 @@ static const Shader11 kShaders11[] = {
   { "PS_Copy", false, Source11::PLAIN }, { "PS_Small", false, Source11::PLAIN }, { "PS_Blur", false, Source11::PLAIN }, { "PS_Final", false, Source11::PLAIN }, { "PS_Edges", false, Source11::PLAIN },
   { "PS_Corner", false, Source11::PLAIN }, { "PS_CornerBlur", false, Source11::PLAIN }, { "PS_Early", false, Source11::PLAIN }, { "PS_RayStart", false, Source11::PLAIN },
   { "PS_Ray", false, Source11::PLAIN }, { "PS_Ground", false, Source11::PLAIN }, { "PS_Water", false, Source11::PLAIN }, { "PS_Cloud", false, Source11::PLAIN },
-  { "PS_Height", false, Source11::PLAIN }, { "PS_Shadow", false, Source11::PLAIN }, { "PS_Half", false, Source11::PLAIN }, { "PS_NoiseMap", false, Source11::PLAIN },
+  { "PS_Height", false, Source11::PLAIN }, { "PS_Shadow", false, Source11::PLAIN }, { "PS_Half", false, Source11::PLAIN }, { "PS_Dist", false, Source11::PLAIN }, { "PS_NoiseMap", false, Source11::PLAIN },
   { "PS_Air", false, Source11::PLAIN }, { "PS_Fire", false, Source11::PLAIN }, { "PS_Spark", false, Source11::PLAIN }, { "PS_Meter", false, Source11::PLAIN },
   { "PS_Steady", false, Source11::PLAIN }, { "PS_Fall", false, Source11::PLAIN }, { "PS_Around", false, Source11::PLAIN }, { "PS_Mist", false, Source11::PLAIN }, { "PS_Fog", false, Source11::PLAIN },
   { "PS_Larger", false, Source11::PLAIN }, { "PS_Crisp", false, Source11::PLAIN }, { "PS_Shade", false, Source11::PLAIN }, { "PS_Mark", false, Source11::PLAIN }, { "PS_Glow", false, Source11::PLAIN }, { "PS_Dent", false, Source11::PLAIN }, { "PS_Soil", false, Source11::PLAIN },
